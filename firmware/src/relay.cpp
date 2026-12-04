@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "net.h"
+#include "model/ota_policy.h"
 #include "ota.h"
 
 static SemaphoreHandle_t mtx = nullptr;
@@ -98,8 +99,7 @@ static void doPoll() {
     status.lastHttp = code == HTTP_CODE_OK ? -102 : code;   // -102: 200 but unparsable body
     status.polls++;
   }
-  uint32_t backoff = BACKOFF_MIN_S << (fails > 6 ? 6 : fails - 1);
-  if (backoff > BACKOFF_MAX_S) backoff = BACKOFF_MAX_S;
+  const uint32_t backoff = pollBackoffSeconds(fails, otaPendingVerify());   // capped at 60 s while pending verify
   nextPollAt = now + backoff * 1000UL;
   logPoll("poll", code == HTTP_CODE_OK ? -102 : code, nullptr, (int)backoff);
 

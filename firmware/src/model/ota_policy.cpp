@@ -53,8 +53,9 @@ const char *manifestErrorName(ManifestError e) {
 OtaVerdict otaDecide(const OtaManifest &m, const OtaContext &c) {
   if (!semverIsNewer(m.version, c.currentVersion)) return OtaVerdict::UpToDate;
   if (c.force) return OtaVerdict::Update;
-  if (c.badVersion && c.badVersion[0] && !strcmp(c.badVersion, m.version)) return OtaVerdict::SkipKnownBad;
+  if (c.failedAttempts >= OTA_MAX_ATTEMPTS) return OtaVerdict::SkipTooManyFailures;
   if (!c.haveState) return OtaVerdict::SkipNoState;
+  if (!c.lastPollGood) return OtaVerdict::SkipPollFailed;
   if (c.state == GameState::In) return OtaVerdict::SkipInGame;
   if (c.nextKickoff > 0) {
     if (c.now <= 0) return OtaVerdict::SkipNoState;   // cannot judge the kickoff guard without a clock
@@ -69,7 +70,8 @@ const char *otaVerdictName(OtaVerdict v) {
   switch (v) {
     case OtaVerdict::Update: return "update";
     case OtaVerdict::UpToDate: return "up to date";
-    case OtaVerdict::SkipKnownBad: return "skipped: that version failed validation on this board";
+    case OtaVerdict::SkipTooManyFailures: return "skipped: that version failed to validate 3 times on this board";
+    case OtaVerdict::SkipPollFailed: return "skipped: latest /bills poll failed";
     case OtaVerdict::SkipNoState: return "skipped: no relay state / clock yet";
     case OtaVerdict::SkipInGame: return "skipped: game in progress";
     case OtaVerdict::SkipNearKickoff: return "skipped: kickoff within 3 h";
@@ -84,13 +86,42 @@ int otaNightKey(int64_t now) {
 
 int otaPickJitter(uint32_t random) { return (int)(random % (uint32_t)(OTA_JITTER_MAX_S + 1)); }
 
-bool otaCheckDue(int64_t now, int jitterSec, int lastDoneNightKey) {
+bool otaCheckDue(int64_t now, int jitterSec, int lastDoneNightKey, int64_t lastFailedAttempt) {
   if (now <= 0) return false;
   const LocalTime t = toEastern(now);
-  if (t.hour < OTA_HOUR || t.hour >= OTA_WINDOW_END_HOUR) return false;
+  if (t.hour < OTA_HOUR || t.hour * 60 + t.minute >= OTA_WINDOW_END_MIN) return false;
   if (otaNightKey(now) == lastDoneNightKey) return false;
   const int sinceSlot = (t.hour - OTA_HOUR) * 3600 + t.minute * 60 + t.second;
-  return sinceSlot >= jitterSec;
+  if (sinceSlot < jitterSec) return false;
+  if (lastFailedAttempt > 0 && now - lastFailedAttempt < (int64_t)(OTA_RETRY_MS / 1000)) return false;
+  return true;
+}
+
+int otaAttemptCount(const OtaAttempts &a, const char *version) {
+  return (version && a.version[0] && !strcmp(a.version, version)) ? a.count : 0;
+}
+
+void otaAttemptRecord(OtaAttempts &a, const char *version) {
+  if (!version) return;
+  if (strcmp(a.version, version) != 0) {
+    strncpy(a.version, version, sizeof a.version - 1);
+    a.version[sizeof a.version - 1] = 0;
+    a.count = 0;
+  }
+  a.count++;
+}
+
+void otaAttemptClear(OtaAttempts &a) {
+  a.version[0] = 0;
+  a.count = 0;
+}
+
+uint32_t pollBackoffSeconds(int fails, bool pendingVerify) {
+  if (fails < 1) fails = 1;
+  uint32_t backoff = BACKOFF_MIN_S << (fails > 6 ? 6 : fails - 1);
+  if (backoff > BACKOFF_MAX_S) backoff = BACKOFF_MAX_S;
+  if (pendingVerify && backoff > PENDING_VERIFY_BACKOFF_MAX_S) backoff = PENDING_VERIFY_BACKOFF_MAX_S;
+  return backoff;
 }
 
 void RollbackGate::begin(uint32_t nowMs, bool pendingVerify, bool neverValidate) {

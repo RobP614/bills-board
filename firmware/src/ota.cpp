@@ -14,6 +14,7 @@
 
 #include "config.h"
 #include "model/ota_policy.h"
+#include "model/semver.h"
 #include "net.h"
 #include "relay.h"
 
@@ -27,7 +28,7 @@ extern "C" bool verifyRollbackLater() { return true; }
 static RollbackGate gate;
 static int jitterS = 0;                 // this boot's random 0..45 min after 03:00
 static int lastDoneNight = 0;           // YYYYMMDD of the last night whose check completed
-static uint32_t nextTryMs = 0;          // retry gate after a network failure
+static int64_t lastFailedAttempt = 0;   // epoch of the last failed check tonight (retry gate), 0 = none
 static volatile bool checkRequested = false;
 static volatile bool checkForce = false;
 static volatile bool updating = false;
@@ -54,8 +55,8 @@ static void setResult(const char *fmt, ...) {
 
 // ---------------------------------------------------------------- NVS (namespace "ota")
 // night   int   YYYYMMDD of the last completed nightly check
-// trying  str   version we flashed and have not validated yet
-// bad     str   version that failed validation (never retried automatically)
+// attv    str   version of the last OTA install attempt, attn int: how many times it was installed without
+//               ever validating (cleared when an image validates; a different version restarts at 1)
 static String nvsGetString(const char *key) {
   Preferences p;
   p.begin("ota", false);
@@ -63,11 +64,29 @@ static String nvsGetString(const char *key) {
   p.end();
   return v;
 }
-static void nvsPutString(const char *key, const char *v) {
+static OtaAttempts nvsGetAttempts() {
+  OtaAttempts a;
+  const String v = nvsGetString("attv");
   Preferences p;
   p.begin("ota", false);
-  if (v && *v) p.putString(key, v);
-  else p.remove(key);
+  const int n = p.getInt("attn", 0);
+  p.end();
+  if (v.length() && v.length() < sizeof a.version && n > 0) {
+    strcpy(a.version, v.c_str());
+    a.count = n;
+  }
+  return a;
+}
+static void nvsPutAttempts(const OtaAttempts &a) {
+  Preferences p;
+  p.begin("ota", false);
+  if (a.version[0]) {
+    p.putString("attv", a.version);
+    p.putInt("attn", a.count);
+  } else {
+    p.remove("attv");
+    p.remove("attn");
+  }
   p.end();
 }
 static int nvsGetNight() {
@@ -102,7 +121,8 @@ static void tickRollback() {
     case RollbackGate::Action::Wait: break;
     case RollbackGate::Action::Validate: {
       const esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
-      nvsPutString("trying", "");
+      OtaAttempts none;
+      nvsPutAttempts(none);   // validated: forget earlier install attempts
       otaStatePending = false;
       setResult("image %s validated (screen + good /bills), rollback cancelled (%s)", FW_VERSION, esp_err_to_name(e));
       break;
@@ -110,8 +130,7 @@ static void tickRollback() {
     case RollbackGate::Action::Revert:
       setResult("image %s NOT validated within %u s (screen=%d poll=%d): rolling back", FW_VERSION,
                 (unsigned)(OTA_VALIDATE_TIMEOUT_MS / 1000), (int)gate.screenSeen(), (int)gate.pollSeen());
-      nvsPutString("bad", FW_VERSION);   // the old image must not fetch this version again tomorrow night
-      nvsPutString("trying", "");
+      // (the old image already counted this install in NVS before it rebooted into us)
       Serial.flush();
       esp_ota_mark_app_invalid_rollback_and_reboot();
       // Only returns if there is no other valid image to go back to: keep running rather than loop.
@@ -294,15 +313,34 @@ static CheckResult runCheck(bool force, bool manual) {
     setResult("manifest rejected: %s", manifestErrorName(me));
     return CheckResult::Rejected;
   }
+  if (!semverIsNewer(m.version, FW_VERSION)) {
+    setResult("up to date (running %s, %s channel has %s)", FW_VERSION, BB_CHANNEL, m.version);
+    return CheckResult::UpToDate;
+  }
+
+  // A download only starts right after a successful /bills poll in this same cycle: poll now and look at the result.
+  bool pollGood = false;
+  if (!relayStatus().mock) {
+    const uint32_t before = relayStatus().polls;
+    relayForcePoll();
+    for (int i = 0; i < 300; i++) {   // up to 30 s (a poll has a 5 s timeout, plus the clock-bootstrap retry)
+      vTaskDelay(pdMS_TO_TICKS(100));
+      const RelayStatus rs = relayStatus();
+      if (rs.polls != before) {
+        pollGood = rs.lastOk;
+        break;
+      }
+    }
+  }
 
   BillsState s;
   bool mock = false;
   const bool have = relayGet(s, &mock);
-  const String bad = nvsGetString("bad");
   OtaContext c;
   c.currentVersion = FW_VERSION;
-  c.badVersion = bad.c_str();
+  c.failedAttempts = otaAttemptCount(nvsGetAttempts(), m.version);
   c.haveState = have && !mock;   // a ?mock= fixture is not real game state
+  c.lastPollGood = pollGood;
   c.state = have ? s.state : GameState::None;
   c.nextKickoff = have ? s.nextKickoff : 0;
   c.now = netClockPlausible() ? (int64_t)time(nullptr) : (have ? s.ts : 0);
@@ -314,15 +352,19 @@ static CheckResult runCheck(bool force, bool manual) {
   }
   if (v != OtaVerdict::Update) {
     setResult("%s has %s: %s%s", BB_CHANNEL, m.version, otaVerdictName(v), manual ? " (u! forces)" : "");
-    return CheckResult::Skipped;
+    return v == OtaVerdict::SkipPollFailed ? CheckResult::NetFail : CheckResult::Skipped;   // poll failed: retry tonight
   }
 
   setResult("updating %s -> %s%s", FW_VERSION, m.version, force ? " (forced)" : "");
   const DlResult r = downloadAndFlash(m);
   if (r == DlResult::Ok) {
-    nvsPutString("trying", m.version);   // lets the old image notice a failed trial after a rollback
+    // Count this install BEFORE rebooting into it: if the new image never validates (rollback, crash loop) the
+    // old image sees the count and gives up on this version after OTA_MAX_ATTEMPTS.
+    OtaAttempts a = nvsGetAttempts();
+    otaAttemptRecord(a, m.version);
+    nvsPutAttempts(a);
     progressPct = 100;
-    setResult("update %s written and verified; rebooting", m.version);
+    setResult("update %s written and verified (install attempt %d of %d); rebooting", m.version, a.count, OTA_MAX_ATTEMPTS);
     Serial.flush();
     vTaskDelay(pdMS_TO_TICKS(1500));   // let the UPDATING screen show 100%
     ESP.restart();
@@ -343,14 +385,14 @@ static void otaTask(void *) {
     }
     if (gate.pending()) continue;   // still proving the image we just booted: no new update yet
     if (!netConnected() || !netClockPlausible()) continue;
-    if ((int32_t)(millis() - nextTryMs) < 0) continue;
     const int64_t now = (int64_t)time(nullptr);
-    if (!otaCheckDue(now, jitterS, lastDoneNight)) continue;
+    if (!otaCheckDue(now, jitterS, lastDoneNight, lastFailedAttempt)) continue;
     Serial.printf("ota: nightly check (03:00 + %d min)\n", jitterS / 60);
     const CheckResult r = runCheck(false, false);
     if (r == CheckResult::NetFail) {
-      nextTryMs = millis() + OTA_RETRY_MS;   // try again in 10 min while the night window lasts
+      lastFailedAttempt = now;   // try again in 10 min, until 04:30 ET, then give up for the night
     } else {
+      lastFailedAttempt = 0;
       lastDoneNight = otaNightKey(now);   // done for tonight, whatever the outcome (retry next night)
       nvsPutNight(lastDoneNight);
     }
@@ -368,16 +410,6 @@ void otaBegin() {
   otaStatePending = haveState && st == ESP_OTA_IMG_PENDING_VERIFY;
   gate.begin(millis(), otaStatePending, BB_FAIL_VALIDATION != 0);
 
-  // A "trying" version that is not the one running means that trial image was rolled back (by us after the
-  // 5 min timeout, or by the bootloader after crashes): remember it so it is not fetched again tomorrow.
-  const String trying = nvsGetString("trying");
-  if (trying.length() && !otaStatePending) {
-    if (trying != FW_VERSION) {
-      nvsPutString("bad", trying.c_str());
-      Serial.printf("ota: version %s was rolled back; will not retry it\n", trying.c_str());
-    }
-    nvsPutString("trying", "");
-  }
   if (otaStatePending) {
     Serial.printf("ota: running a NEW image (%s), pending verify: needs a screen + one good /bills within %u s%s\n",
                   FW_VERSION, (unsigned)(OTA_VALIDATE_TIMEOUT_MS / 1000),
@@ -390,6 +422,8 @@ bool otaUpdating(int *pct) {
   if (pct) *pct = progressPct;
   return updating;
 }
+
+bool otaPendingVerify() { return gate.pending(); }
 
 void otaRequestCheck(bool force) {
   if (updating) {
@@ -417,8 +451,9 @@ void otaPrintInfo() {
     Serial.printf("rollback gate: screen=%d goodPoll=%d, reverts after %u s\n", (int)gate.screenSeen(), (int)gate.pollSeen(),
                   (unsigned)(OTA_VALIDATE_TIMEOUT_MS / 1000));
   }
-  const String bad = nvsGetString("bad");
-  Serial.printf("known-bad version: %s\n", bad.length() ? bad.c_str() : "(none)");
+  const OtaAttempts att = nvsGetAttempts();
+  Serial.printf("install attempts without validation: %s\n",
+                att.count ? (String(att.version) + " x" + String(att.count) + " (skipped at " + String(OTA_MAX_ATTEMPTS) + ")").c_str() : "(none)");
   char res[sizeof lastResult];
   uint32_t resMs;
   portENTER_CRITICAL(&infoMux);

@@ -90,9 +90,9 @@ Single keys act immediately; `m` starts a line that ends with Enter.
 | `+` / `-` | brightness +/- 8 (range 8..255 in calibration, starts at 32); prints `brightness=<n> (<pct>%)` |
 | `c` | show the current cap |
 | `x` | exit calibration / test screen, restore capped brightness |
-| `v` | version, channel, running partition, OTA state (`PENDING_VERIFY` / `VALID`), rollback gate, known-bad version, last OTA check |
+| `v` | version, channel, running partition, OTA state (`PENDING_VERIFY` / `VALID`), rollback gate, install-attempt count, last OTA check |
 | `u` + Enter | check for an update now (ignores the nightly schedule; still skips while a game is `in` or within 3 h of kickoff) |
-| `u!` + Enter | same, but forces the update even during a game / near kickoff / for a known-bad version (still only if the manifest version is newer) |
+| `u!` + Enter | same, but forces the update even during a game / near kickoff / past the 3-strike limit / without a good last poll (still only if the manifest version is newer) |
 
 Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=10s heap=187000`
 (failures print `poll FAIL http=-1 (...) retry=20s`).
@@ -147,8 +147,10 @@ The boards update themselves from GitHub Releases. Nothing is built or uploaded 
    release with `firmware-beta.bin`, `firmware-stable.bin` and `.sha256` files, and rewrites the manifests on the fixed
    `channels` release (created on first use; **do not delete it**). The relay serves them at `/firmware/<channel>.json`
    (cached 5 min).
-5. Each board checks nightly at 03:00 Eastern + 0-45 min (once per night; skipped while a game is on or within 3 h of kickoff,
-   then retried the next night). To try it now on the dev board: serial `u` then Enter (`u!` forces).
+5. Each board checks nightly at 03:00 Eastern + 0-45 min. A download only starts right after a successful `/bills` poll in the
+   same cycle (the check forces a poll first); if that poll fails, or the network is down, the check is retried every 10 min
+   until 04:30 ET and then dropped for the night. It is also skipped (retried the next night) while a game is on or within
+   3 h of kickoff. To try it now on the dev board: serial `u` then Enter (`u!` forces).
 
 What the board does: downloads `firmware-<channel>.bin` over HTTPS into the *other* OTA slot, hashing it as it streams; if the
 SHA-256 does not match the manifest it throws the download away and keeps running (screen shows UPDATING meanwhile); otherwise
@@ -156,18 +158,24 @@ it reboots into the new slot.
 
 **Rollback.** The prebuilt bootloader in the Arduino core has app rollback enabled (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`),
 so a freshly written slot boots as *pending verify*. The new firmware marks itself valid only after it has drawn a screen **and**
-got one good `/bills` (HTTP 200, parsed). If that has not happened 5 minutes after boot it marks itself invalid and reboots into
-the previous slot; if it crashes/resets before being validated, the bootloader reverts it on its own. A version that was rolled
-back is remembered (NVS namespace `ota`, key `bad`) and not fetched again; the next release replaces it. `v` shows the state.
+got one good `/bills` (HTTP 200, parsed). If that has not happened 20 minutes after boot it marks itself invalid and reboots into
+the previous slot (while pending verify the `/bills` retry interval is capped at 60 s, so the validation poll is never delayed by
+a long backoff); if it crashes/resets before being validated, the bootloader reverts it on its own.
+
+**Three strikes.** Before rebooting into a freshly written image, the *old* image counts that install in NVS (namespace `ota`,
+keys `attv` = version, `attn` = count; a different version restarts at 1). A version installed 3 times without ever validating
+(rollbacks and crash-loop reverts included) is skipped; the next release starts fresh, and an image that validates clears the
+counter. Scheduled retries are on different nights (once per night); `u` may retry at once but still counts; `u!` ignores the
+limit. `v` shows the count.
 
 **Testing rollback (deliberately bad build).** Build with `BB_FAIL_VALIDATION=1` (`BB_FAIL_VALIDATION=1 BB_VERSION=0.3.0-bad.1
-pio run -e dev`): that image never validates, so it reverts after 5 minutes. In CI, any tag containing `-bad` sets it, e.g.
+pio run -e dev`): that image never validates, so it reverts after 20 minutes. In CI, any tag containing `-bad` sets it, e.g.
 `git tag v0.3.0-bad.1 && git push origin v0.3.0-bad.1`; pick a version higher than the one the dev board runs (`-bad` sorts
 before `-beta`, so `v0.2.0-bad.1` would be *older* than `v0.2.0-beta.1`). Expected on the dev board: `u!` (or the night check)
-installs it, serial shows `running a NEW image ... pending verify`, five minutes later `NOT validated ... rolling back`, it
-reboots into the old version, and `v` lists the bad version as known-bad. Delete the bad release/tag afterwards and move
-`beta.json` on with the next real beta tag (the `channels` manifest keeps pointing at the bad build until then; boards that
-already rejected it ignore it).
+installs it, serial shows `running a NEW image ... pending verify`, twenty minutes later `NOT validated ... rolling back`, it
+reboots into the old version, and `v` shows `install attempts without validation: <bad version> x1`. The board will try the bad
+version again on the next two nights and then skip it. Delete the bad release/tag afterwards and move `beta.json` on with the
+next real beta tag (the `channels` manifest keeps pointing at the bad build until then).
 
 **One-time USB flash after the partition change.** The 32 MB table (`partitions_32mb.csv`) differs from the old 16 MB one, and OTA
 cannot change the partition table, so each board needs one USB flash: `pio run -e dev -t upload` (and `-e mom` for mom's

@@ -1373,6 +1373,7 @@ static OtaContext idleCtx() {
   OtaContext c;
   c.currentVersion = "0.1.1";
   c.haveState = true;
+  c.lastPollGood = true;
   c.state = GameState::Pre;
   c.nextKickoff = T0 + 2 * 86400;
   c.now = T0;
@@ -1434,16 +1435,82 @@ static void test_ota_decide() {
   c.nextKickoff = 0;   // no kickoff known: the clock is not needed
   TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
 
-  // known-bad version: skipped (a newer one is not), u! overrides
+  // 3-strike rule: a version installed OTA_MAX_ATTEMPTS times without validating is skipped (u! overrides)
   c = idleCtx();
-  c.badVersion = "0.2.0";
-  TEST_ASSERT_EQUAL(OtaVerdict::SkipKnownBad, otaDecide(newer, c));
-  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(manifestVer("0.2.1"), c));
+  c.failedAttempts = OTA_MAX_ATTEMPTS - 1;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+  c.failedAttempts = OTA_MAX_ATTEMPTS;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipTooManyFailures, otaDecide(newer, c));
+  c.failedAttempts = 99;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipTooManyFailures, otaDecide(newer, c));
   c.force = true;
   TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
-  c.badVersion = "";
-  c.force = false;
+
+  // only start a download right after a successful /bills poll; u! overrides
+  c = idleCtx();
+  c.lastPollGood = false;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipPollFailed, otaDecide(newer, c));
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecide(manifestVer("0.1.1"), c));   // not newer: nothing to skip
+  c.force = true;
   TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+  c.force = false;
+  c.lastPollGood = true;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+}
+
+static void test_ota_attempt_counter() {
+  OtaAttempts a;
+  TEST_ASSERT_EQUAL(0, otaAttemptCount(a, "0.2.0"));
+  otaAttemptRecord(a, "0.2.0");
+  TEST_ASSERT_EQUAL(1, otaAttemptCount(a, "0.2.0"));
+  TEST_ASSERT_EQUAL(0, otaAttemptCount(a, "0.2.1"));   // the count belongs to one version
+  otaAttemptRecord(a, "0.2.0");
+  TEST_ASSERT_EQUAL(2, otaAttemptCount(a, "0.2.0"));
+
+  // below the limit the version is still installed; at the limit it is skipped
+  OtaManifest m = manifestVer("0.2.0");
+  OtaContext c = idleCtx();
+  c.failedAttempts = otaAttemptCount(a, m.version);
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(m, c));
+  otaAttemptRecord(a, "0.2.0");   // 3rd failed install (e.g. a crash-loop revert counts like any other)
+  TEST_ASSERT_EQUAL(OTA_MAX_ATTEMPTS, otaAttemptCount(a, "0.2.0"));
+  c.failedAttempts = otaAttemptCount(a, m.version);
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipTooManyFailures, otaDecide(m, c));
+  c.force = true;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(m, c));   // u!
+
+  // a new version resets the counter
+  m = manifestVer("0.2.1");
+  c.force = false;
+  c.failedAttempts = otaAttemptCount(a, m.version);
+  TEST_ASSERT_EQUAL(0, c.failedAttempts);
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(m, c));
+  otaAttemptRecord(a, "0.2.1");
+  TEST_ASSERT_EQUAL(1, otaAttemptCount(a, "0.2.1"));
+  TEST_ASSERT_EQUAL(0, otaAttemptCount(a, "0.2.0"));   // the old version's strikes are forgotten
+
+  // validation clears it
+  otaAttemptClear(a);
+  TEST_ASSERT_EQUAL(0, otaAttemptCount(a, "0.2.1"));
+  TEST_ASSERT_EQUAL(0, a.count);
+  otaAttemptRecord(a, "0.2.1");
+  TEST_ASSERT_EQUAL(1, otaAttemptCount(a, "0.2.1"));
+}
+
+static void test_poll_backoff_cap_when_pending_verify() {
+  // normal: 10, 20, 40, 80, 160, 300 (capped)
+  TEST_ASSERT_EQUAL_UINT32(10, pollBackoffSeconds(1, false));
+  TEST_ASSERT_EQUAL_UINT32(20, pollBackoffSeconds(2, false));
+  TEST_ASSERT_EQUAL_UINT32(80, pollBackoffSeconds(4, false));
+  TEST_ASSERT_EQUAL_UINT32(300, pollBackoffSeconds(6, false));
+  TEST_ASSERT_EQUAL_UINT32(300, pollBackoffSeconds(50, false));
+  // pending verify: never above 60 s, small values unchanged
+  TEST_ASSERT_EQUAL_UINT32(10, pollBackoffSeconds(1, true));
+  TEST_ASSERT_EQUAL_UINT32(40, pollBackoffSeconds(3, true));
+  TEST_ASSERT_EQUAL_UINT32(60, pollBackoffSeconds(4, true));
+  TEST_ASSERT_EQUAL_UINT32(60, pollBackoffSeconds(6, true));
+  TEST_ASSERT_EQUAL_UINT32(60, pollBackoffSeconds(50, true));
+  TEST_ASSERT_EQUAL_UINT32(10, pollBackoffSeconds(0, true));   // defensive: fails < 1
 }
 
 static int64_t et(int y, int mo, int d, int h, int mi = 0, int s = 0) { return easternToEpoch(y, mo, d, h, mi, s); }
@@ -1470,8 +1537,9 @@ static void test_ota_schedule() {
   TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 4, 3, 20, 0), jit, 0));
   TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 4, 3, 45, 0), OTA_JITTER_MAX_S, 0));   // latest jitter
   TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 3, 44, 59), OTA_JITTER_MAX_S, 0));
-  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 4, 6, 59, 59), jit, 0));         // a late (offline) board still checks
-  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 7, 0, 0), jit, 0));          // window over: next night
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 4, 4, 29, 59), jit, 0));         // a late (offline) board still checks
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 4, 30, 0), jit, 0));         // 04:30: give up until the next night
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 6, 59, 59), jit, 0));
   TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 15, 0, 0), jit, 0));
   TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 23, 30, 0), 0, 0));
   // once per night
@@ -1502,12 +1570,51 @@ static void test_ota_schedule_fires_once_per_night() {
     }
     TEST_ASSERT_EQUAL(1, fired);
     // the next night fires again
-    TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 5, 6, 59, 0), jit, lastDone));
+    TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 5, 4, 29, 0), jit, lastDone));
   }
+}
+
+// Failed checks (network down / last /bills poll failed) retry every 10 min until 04:30 ET, then stop for the night.
+static void test_ota_nightly_retry_until_0430() {
+  const int jit = 10 * 60;   // 03:10
+  int64_t lastFail = 0;
+  int attempts = 0;
+  int64_t lastAttemptAt = 0;
+  const int64_t start = et(2026, 12, 4, 0, 0);
+  for (int64_t t = start; t < start + 86400; t += 30) {   // every check fails
+    if (otaCheckDue(t, jit, 0, lastFail)) {
+      if (lastAttemptAt) TEST_ASSERT_TRUE(t - lastAttemptAt >= 600);
+      lastAttemptAt = t;
+      lastFail = t;
+      attempts++;
+      TEST_ASSERT_TRUE(t >= et(2026, 12, 4, 3, 10) && t < et(2026, 12, 4, 4, 30));
+    }
+  }
+  // 03:10, 03:20, ... 04:20 = 8 tries; nothing at or after 04:30
+  TEST_ASSERT_EQUAL(8, attempts);
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 4, 30, 0), jit, 0, lastFail));
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 9, 0, 0), jit, 0, lastFail));
+  // next night starts fresh even though the last failure is from yesterday
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 5, 3, 10, 0), jit, 0, lastFail));
+  // not due again 9 min after a failure, due after 10
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 3, 29, 59), jit, 0, et(2026, 12, 4, 3, 20, 1)));
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 4, 3, 30, 1), jit, 0, et(2026, 12, 4, 3, 20, 1)));
+  // success on the 3rd try: the night is done, no more attempts
+  int tries = 0, lastDone = 0;
+  lastFail = 0;
+  for (int64_t t = start; t < start + 86400; t += 30) {
+    if (otaCheckDue(t, jit, lastDone, lastFail)) {
+      tries++;
+      if (tries < 3) lastFail = t;
+      else lastDone = otaNightKey(t);
+    }
+  }
+  TEST_ASSERT_EQUAL(3, tries);
 }
 
 static void test_rollback_gate() {
   RollbackGate g;
+  TEST_ASSERT_EQUAL_UINT32(20UL * 60 * 1000, OTA_VALIDATE_TIMEOUT_MS);   // validation window: 20 minutes
   // not a pending image (USB flash / already valid): nothing ever happens
   g.begin(0, false, false);
   g.screenPresented();
@@ -1612,6 +1719,9 @@ int main() {
   RUN_TEST(test_ota_decide);
   RUN_TEST(test_ota_schedule);
   RUN_TEST(test_ota_schedule_fires_once_per_night);
+  RUN_TEST(test_ota_nightly_retry_until_0430);
+  RUN_TEST(test_ota_attempt_counter);
+  RUN_TEST(test_poll_backoff_cap_when_pending_verify);
   RUN_TEST(test_rollback_gate);
   return UNITY_END();
 }

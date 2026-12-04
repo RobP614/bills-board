@@ -136,17 +136,19 @@ each channel by 0.35; abbreviations stay full-brightness white), which keeps the
 - **Time:** NTP, TZ `EST5EDT,M3.2.0,M11.1.0`; fallback to relay `ts`.
 - **Brightness:** day 40%, night (10 PM–7 AM) 15%, never above a cap that keeps worst-case full-screen flash < 2.5 A (measure with a USB meter; document the value).
 - **Polling:** obey `poll`; 5 s HTTP timeout; exponential backoff on errors; keep last good data.
-- **OTA:** nightly at 03:00 Eastern + a random 0-45 min (once per night; a board that was offline still checks until
-  07:00): fetch the manifest, and only if `version` is newer (SemVer), `sha256` is 64 hex and `url` is https, download
-  over HTTPS (core CA bundle, following the GitHub CDN redirect), stream into the other OTA slot while computing
+- **OTA:** nightly at 03:00 Eastern + a random 0-45 min (once per night; failed checks retry every 10 min until
+  04:30 ET, then give up for the night): fetch the manifest, and only if `version` is newer (SemVer), `sha256` is 64 hex and `url` is https, force a `/bills` poll and, only if it succeeded
+  (HTTP 200 + parsed) in that same cycle, download over HTTPS (core CA bundle, following the GitHub CDN redirect), stream into the other OTA slot while computing
   SHA-256, compare with the manifest **before** the slot is made bootable (mismatch: abort, keep running), then
   reboot. The screen shows UPDATING with a progress bar while it downloads. No update while a game is `in` or within
-  3 h before kickoff (retry next night); a version that already failed validation on this board is not retried.
+  3 h before kickoff (retry next night). Before rebooting into a new image the old one increments a per-version install counter in NVS
+  (`ota/attv`, `ota/attn`); a version that was installed 3 times without validating (rollbacks and crash-loop reverts
+  count) is skipped, validating clears the counter, `u!` ignores it.
   Serial `u` checks now (same guards), `u!` forces, `v` prints version/channel/partition/OTA state.
 - **Rollback:** the bootloader has app rollback enabled: a new image boots as *pending verify* and is reverted if it
   resets before being validated. The app validates itself only after it has drawn a screen **and** received one good
-  `/bills` (HTTP 200, parsed); if that has not happened 5 minutes after boot it marks itself invalid and reboots into
-  the previous slot. Build flag `-DBB_FAIL_VALIDATION=1` makes an image never validate (CI tag containing `-bad`),
+  `/bills` (HTTP 200, parsed); if that has not happened 20 minutes after boot it marks itself invalid and reboots into
+  the previous slot. While pending verify the `/bills` retry backoff is capped at 60 s. Build flag `-DBB_FAIL_VALIDATION=1` makes an image never validate (CI tag containing `-bad`),
   used to test rollback.
 - **Partitions:** `firmware/partitions_32mb.csv`: nvs 20 KB at 0x9000 and otadata at 0xE000 (the old
   offsets, so WiFi credentials survive the one-time USB flash), two 8 MB OTA slots (64 KB aligned), 64 KB coredump,

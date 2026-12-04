@@ -72,8 +72,10 @@ constexpr uint32_t UNVERIFIED_PORTAL_MS = 3UL * 60 * 1000;
 // ---- OTA (Phase 5, SPEC section 7) ----
 constexpr int OTA_HOUR = 3;                       // nightly check from 03:00 Eastern ...
 constexpr int OTA_JITTER_MAX_S = 45 * 60;         // ... plus a random 0..45 min (esp_random)
-constexpr int OTA_WINDOW_END_HOUR = 7;            // a missed night (offline, ...) is skipped after this hour
+constexpr int OTA_WINDOW_END_MIN = 4 * 60 + 30;   // retries stop at 04:30 ET: then give up until the next night
 constexpr int OTA_KICKOFF_GUARD_S = 3 * 3600;     // no update within 3 h before kickoff (or while a game is "in")
-constexpr uint32_t OTA_RETRY_MS = 10UL * 60 * 1000;   // network failure during the night's check: retry every 10 min
-constexpr uint32_t OTA_VALIDATE_TIMEOUT_MS = 5UL * 60 * 1000;   // new image must validate within 5 min or roll back
+constexpr uint32_t OTA_RETRY_MS = 10UL * 60 * 1000;   // failed check (network, or the last /bills poll failed): retry every 10 min
+constexpr uint32_t OTA_VALIDATE_TIMEOUT_MS = 20UL * 60 * 1000;  // new image must validate within 20 min or roll back
+constexpr uint32_t PENDING_VERIFY_BACKOFF_MAX_S = 60;           // while pending verify, /bills retries are at most this far apart
+constexpr int OTA_MAX_ATTEMPTS = 3;               // a version that failed this many installs (rolled back) is skipped
 constexpr uint32_t OTA_STALL_MS = 30000;          // download stalls longer than this: give up (keep running)

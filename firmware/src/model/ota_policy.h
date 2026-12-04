@@ -24,8 +24,9 @@ const char *manifestErrorName(ManifestError e);
 enum class OtaVerdict : uint8_t {
   Update,            // newer and allowed
   UpToDate,          // manifest version is not newer than the running one
-  SkipKnownBad,      // that exact version already failed validation on this board
+  SkipTooManyFailures,   // that exact version was installed OTA_MAX_ATTEMPTS times and never validated
   SkipNoState,       // no relay state yet (or no clock to judge the kickoff guard)
+  SkipPollFailed,    // the latest /bills poll failed: do not start a download
   SkipInGame,        // relay state "in"
   SkipNearKickoff,   // kickoff within OTA_KICKOFF_GUARD_S
 };
@@ -33,20 +34,40 @@ const char *otaVerdictName(OtaVerdict v);
 
 struct OtaContext {
   const char *currentVersion = "";
-  const char *badVersion = "";   // version that failed validation before ("" = none)
+  int failedAttempts = 0;        // installs of the manifest version that never validated (otaAttemptCount)
+  bool lastPollGood = false;     // the latest /bills poll (this cycle) was HTTP 200 + parsed
   bool haveState = false;        // a good /bills body has been received
   GameState state = GameState::None;
   int64_t nextKickoff = 0;       // epoch seconds, 0 = unknown
   int64_t now = 0;               // epoch seconds, 0 = unknown
-  bool force = false;            // serial "u!": skip the game / kickoff / known-bad guards (never the version check)
+  bool force = false;            // serial "u!": skip every guard below (never the version check)
 };
 OtaVerdict otaDecide(const OtaManifest &m, const OtaContext &c);
 
 // ---- Nightly schedule ---------------------------------------------------------------------------------
-// The check for an Eastern calendar date is due from 03:00 + jitter until 07:00, once per date.
+// The check for an Eastern calendar date is due from 03:00 + jitter until 04:30, once per date.
 int otaNightKey(int64_t now);                  // YYYYMMDD in America/New_York
 int otaPickJitter(uint32_t random);            // 0..OTA_JITTER_MAX_S seconds
-bool otaCheckDue(int64_t now, int jitterSec, int lastDoneNightKey);   // lastDone 0 = never
+// Due from 03:00 + jitter until OTA_WINDOW_END_MIN (04:30), once per date; after a failed attempt (network, or the
+// last /bills poll failed) it is due again OTA_RETRY_MS later. `lastFailedAttempt` is its epoch (0 = none).
+bool otaCheckDue(int64_t now, int jitterSec, int lastDoneNightKey, int64_t lastFailedAttempt = 0);
+
+// ---- Install attempts (survives reboots in NVS; the OLD image counts before it reboots into the new one) --
+// One version string + count. A version that was installed OTA_MAX_ATTEMPTS times without ever validating
+// (rollbacks and crash-loop reverts included) is skipped; a new version starts again at 0; validating clears it.
+struct OtaAttempts {
+  char version[64] = "";
+  int count = 0;
+};
+int otaAttemptCount(const OtaAttempts &a, const char *version);   // 0 for any other version
+void otaAttemptRecord(OtaAttempts &a, const char *version);       // count+1, or 1 when the version changed
+void otaAttemptClear(OtaAttempts &a);
+
+// ---- /bills retry interval ------------------------------------------------------------------------------
+// Exponential backoff (BACKOFF_MIN_S, doubling, capped at BACKOFF_MAX_S) after `fails` consecutive failures
+// (fails >= 1). While the running image is pending verify it is capped at PENDING_VERIFY_BACKOFF_MAX_S so the
+// validation poll is not delayed by a long backoff.
+uint32_t pollBackoffSeconds(int fails, bool pendingVerify);
 
 // ---- Rollback validation gate -------------------------------------------------------------------------
 // A freshly flashed image (pending verify) is marked valid only after it has presented a screen AND got
