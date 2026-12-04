@@ -31,6 +31,7 @@ struct BillsState {
 
   char eventId[28] = "";
   char eventType[10] = "";   // TD FG SAFETY TAKEAWAY WIN or ""
+  char eventKind[8] = "";    // optional (TAKEAWAY only): INT | FUMBLE; "" when missing/null (older relay)
 
   char nextDay[12] = "";     // "SUN 12/6"
   char nextTime[10] = "";    // "4:25 PM"

@@ -3,12 +3,17 @@
 #include <string.h>
 #include <unity.h>
 
+#include "../gen/expected_anims.h"
 #include "../gen/expected_frames.h"
 #include "../gen/relay_cases.h"
 #include "colors.h"
 #include "config.h"
+#include "gen/anims_gen.h"
 #include "model/bills_state.h"
+#include "model/demo.h"
 #include "model/eastern.h"
+#include "model/event_player.h"
+#include "render/anim.h"
 #include "render/frame.h"
 #include "render/screens.h"
 
@@ -629,6 +634,553 @@ static void test_down_line_text() {
   }
 }
 
+
+// ------------------------------------------------------------------ Phase 4: animations
+static const Anim *animByName(const char *name) {
+  for (int i = 0; i < ANIM_TABLE_COUNT; i++)
+    if (!strcmp(ANIM_TABLE[i]->name, name)) return ANIM_TABLE[i];
+  TEST_FAIL_MESSAGE(name);
+  return nullptr;
+}
+
+static int expIndex(char c) {
+  const char *p = strchr(EXP_ALPHABET, c);
+  return p ? (int)(p - EXP_ALPHABET) : -1;
+}
+
+// Every GIF frame (except the dynamic last frames) must be reproduced byte-exactly by the decoder, with the
+// GIF's own durations.
+static void test_anim_decoder_matches_gifs() {
+  static Frame f, want;
+  TEST_ASSERT_EQUAL(EXP_ANIM_COUNT, ANIM_TABLE_COUNT);
+  for (int a = 0; a < EXP_ANIM_COUNT; a++) {
+    const ExpAnim &e = EXP_ANIMS[a];
+    const Anim *an = animByName(e.name);
+    TEST_ASSERT_EQUAL_MESSAGE(e.frameCount, an->frameCount, e.name);
+    TEST_ASSERT_EQUAL_MESSAGE(e.tailMs, an->tailMs, e.name);
+    uint32_t sum = 0;
+    for (int i = 0; i < e.frameCount; i++) {
+      char label[64];
+      snprintf(label, sizeof label, "%s frame %d", e.name, i);
+      TEST_ASSERT_EQUAL_MESSAGE(e.frames[i].ms, an->frames[i].ms, label);
+      sum += e.frames[i].ms;
+      for (int p = 0; p < FRAME_W * FRAME_H; p++) {
+        const int idx = expIndex(e.frames[i].px[p]);
+        TEST_ASSERT_TRUE_MESSAGE(idx >= 0 && idx < e.paletteSize, label);
+        want.rgb[p * 3] = rgbR(e.palette[idx]);
+        want.rgb[p * 3 + 1] = rgbG(e.palette[idx]);
+        want.rgb[p * 3 + 2] = rgbB(e.palette[idx]);
+      }
+      f.clear(0xFF00FF);
+      TEST_ASSERT_TRUE_MESSAGE(animDecodeFrame(*an, i, f), label);
+      assertFrameEquals(want.rgb, f, label);
+    }
+    TEST_ASSERT_EQUAL_UINT32(sum, animBakedMs(*an));
+    TEST_ASSERT_EQUAL_UINT32(sum + e.tailMs, animTotalMs(*an));
+  }
+  // Only touchdown and bills_win have a dynamic last frame.
+  TEST_ASSERT_EQUAL(AnimTail::Live, animByName("touchdown")->tail);
+  TEST_ASSERT_EQUAL(1500, animByName("touchdown")->tailMs);
+  TEST_ASSERT_EQUAL(AnimTail::Final, animByName("bills_win")->tail);
+  TEST_ASSERT_EQUAL(2000, animByName("bills_win")->tailMs);
+  TEST_ASSERT_EQUAL(AnimTail::None, animByName("field_goal")->tail);
+  TEST_ASSERT_EQUAL(AnimTail::None, animByName("safety")->tail);
+  TEST_ASSERT_EQUAL(AnimTail::None, animByName("takeaway_generic")->tail);
+}
+
+static void test_anim_decoder_rejects_corrupt_data() {
+  static Frame f;
+  f.clear(0x123456);
+  static const uint32_t pal[2] = {0x000000, 0xFFFFFF};
+  const uint8_t good[] = {0, 255, 1, 255, 0, 255, 1, 255, 0, 255, 1, 255, 0, 255, 1, 255, 0, 8};   // 8 * 255 + 8 = 2048
+  const uint8_t shortRuns[] = {0, 255};
+  const uint8_t badIndex[] = {2, 255};
+  const uint8_t zeroRun[] = {0, 0};
+  const uint8_t odd[] = {0, 255, 1};
+  const uint8_t tooLong[] = {0, 255, 1, 255, 0, 255, 1, 255, 0, 255, 1, 255, 0, 255, 1, 255, 0, 9};   // 2049
+  const struct { const uint8_t *d; uint16_t n; bool ok; } cases[] = {
+      {good, sizeof good, true},         {shortRuns, sizeof shortRuns, false}, {badIndex, sizeof badIndex, false},
+      {zeroRun, sizeof zeroRun, false},  {odd, sizeof odd, false},             {tooLong, sizeof tooLong, false}};
+  for (const auto &c : cases) {
+    const AnimFrame fr[1] = {{0, 100, c.n}};
+    Anim a = {"t", pal, 2, fr, 1, c.d, c.n, AnimTail::None, 0};
+    f.clear(0x123456);
+    TEST_ASSERT_EQUAL(c.ok, animDecodeFrame(a, 0, f));
+    if (!c.ok) TEST_ASSERT_EQUAL_HEX32(0x123456, f.get(0, 0));   // output untouched on failure
+  }
+  const Anim *td = animByName("touchdown");
+  TEST_ASSERT_FALSE(animDecodeFrame(*td, -1, f));
+  TEST_ASSERT_FALSE(animDecodeFrame(*td, td->frameCount, f));
+  const AnimFrame outOfData[1] = {{0, 100, 4}};   // offset past the end
+  Anim a = {"t", pal, 2, outOfData, 1, good, 4, AnimTail::None, 0};
+  TEST_ASSERT_FALSE(animDecodeFrame(a, 0, f));
+}
+
+// touchdown's last frame is live(28, 17, Q3, 8:42, ball on the opponent side) in render.py; the firmware draws it
+// from the current state instead of baking it.
+static BillsState tdState() {
+  BillsState s = mockState();
+  s.bufScore = 28;
+  s.poss = Poss::Opp;
+  return s;
+}
+
+static void test_dynamic_tail_matches_gif_last_frames() {
+  static Frame f;
+  SelectInput in;
+  const BillsState td = tdState();
+  renderAnimTail(f, AnimTail::Live, td, in);
+  assertFrameEquals(EXPECTED_touchdown_last, f, "touchdown tail");
+  in.downPhase = true;   // the tail always shows the clock line, whatever phase the live screen was in
+  in.phaseMs = 1000;
+  renderAnimTail(f, AnimTail::Live, td, in);
+  assertFrameEquals(EXPECTED_touchdown_last, f, "touchdown tail (down phase)");
+  // The same data via the demo's touchdown sample
+  const DemoStep *tdStep = nullptr;
+  for (int i = 0; i < demoStepCount(); i++)
+    if (demoStep(i).anim == AnimId::Touchdown) tdStep = &demoStep(i);
+  TEST_ASSERT_NOT_NULL(tdStep);
+  BillsState ds;
+  SelectInput di;
+  demoPrepare(*tdStep, 0, ds, di);
+  renderAnimTail(f, AnimTail::Live, ds, di);
+  assertFrameEquals(EXPECTED_touchdown_last, f, "touchdown tail (demo sample)");
+  // It follows the real state: a different score shows up.
+  BillsState other = td;
+  other.bufScore = 35;
+  renderAnimTail(f, AnimTail::Live, other, SelectInput());
+  Frame ref;
+  screenLive(ref, other, false);
+  assertFrameEquals(ref.rgb, f, "touchdown tail follows state");
+
+  BillsState win = mockState();
+  win.state = GameState::Post;
+  win.bufScore = 31;
+  win.oppScore = 17;
+  strcpy(win.bufRec, "10-3");
+  strcpy(win.q, "FINAL");
+  win.poss = Poss::None;
+  renderAnimTail(f, AnimTail::Final, win, SelectInput());
+  assertFrameEquals(EXPECTED_bills_win_last, f, "bills_win tail");
+  assertFrameEquals(EXPECTED_final_win, f, "bills_win tail is final_win");
+}
+
+// ------------------------------------------------------------------ red zone
+static BillsState redzoneState() {
+  BillsState s = mockState();
+  s.redzone = true;
+  strcpy(s.dd, "1ST & 10");
+  return s;
+}
+
+static void test_redzone_frames_match_gif() {
+  static Frame f;
+  const BillsState s = redzoneState();
+  screenRedZoneLabel(f, s);
+  assertFrameEquals(EXPECTED_redzone_label, f, "redzone label");
+  screenLive(f, s, true);
+  assertFrameEquals(EXPECTED_redzone_down, f, "redzone down line");
+  SelectInput in;
+  in.phaseMs = 0;
+  renderScreen(f, chooseScreen(s, in), s, in);
+  assertFrameEquals(EXPECTED_redzone_label, f, "redzone selector t=0");
+  in.phaseMs = 700;
+  renderScreen(f, chooseScreen(s, in), s, in);
+  assertFrameEquals(EXPECTED_redzone_down, f, "redzone selector t=700");
+}
+
+static void test_redzone_alternation_timing() {
+  BillsState s = redzoneState();
+  SelectInput in;
+  const uint32_t period = RED_ZONE_LABEL_MS + RED_ZONE_DOWN_MS;
+  TEST_ASSERT_EQUAL(700, RED_ZONE_LABEL_MS);
+  TEST_ASSERT_EQUAL(1300, RED_ZONE_DOWN_MS);
+  for (uint32_t cycle = 0; cycle < 3; cycle++) {
+    const uint32_t t0 = cycle * period + 12345 * period;   // any whole number of periods
+    const struct { uint32_t off; ScreenKind k; } at[] = {{0, ScreenKind::LiveRedZone},   {699, ScreenKind::LiveRedZone},
+                                                       {700, ScreenKind::LiveDown},    {1999, ScreenKind::LiveDown},
+                                                       {2000, ScreenKind::LiveRedZone}};
+    for (const auto &a : at) {
+      in.phaseMs = t0 + a.off;
+      in.downPhase = (cycle % 2) == 0;   // the 4 s / 2 s live alternation must not matter
+      TEST_ASSERT_EQUAL_MESSAGE(a.k, chooseScreen(s, in), "red zone phase");
+    }
+  }
+  // No down line: alternate with the clock line (rails stay on).
+  s.dd[0] = 0;
+  in.phaseMs = 100;
+  TEST_ASSERT_EQUAL(ScreenKind::LiveRedZone, chooseScreen(s, in));
+  in.phaseMs = 1000;
+  TEST_ASSERT_EQUAL(ScreenKind::Live, chooseScreen(s, in));
+  static Frame f, rails;
+  renderScreen(f, ScreenKind::Live, s, in);
+  TEST_ASSERT_EQUAL_HEX32(COLOR_RED, f.get(0, 11));
+  TEST_ASSERT_EQUAL_HEX32(COLOR_RED, f.get(63, 22));
+  // Rails are on in every phase; the bar covers y23-31 only in the label phase.
+  s = redzoneState();
+  renderScreen(rails, ScreenKind::LiveDown, s, in);
+  TEST_ASSERT_EQUAL_HEX32(COLOR_RED, rails.get(1, 12));
+  TEST_ASSERT_EQUAL_HEX32(COLOR_RED, rails.get(62, 21));
+  screenRedZoneLabel(f, s);
+  TEST_ASSERT_EQUAL_HEX32(COLOR_RED, f.get(30, 31));
+  // Halftime and non-red-zone screens are unaffected.
+  BillsState h = redzoneState();
+  strcpy(h.q, "HALF");
+  in.phaseMs = 0;
+  TEST_ASSERT_EQUAL(ScreenKind::Halftime, chooseScreen(h, in));
+  BillsState plain = mockState();
+  in.phaseMs = 0;
+  in.downPhase = false;
+  TEST_ASSERT_EQUAL(ScreenKind::Live, chooseScreen(plain, in));
+  in.downPhase = true;
+  TEST_ASSERT_EQUAL(ScreenKind::LiveDown, chooseScreen(plain, in));
+}
+
+// ------------------------------------------------------------------ event player
+struct FakeStore : EventIdStore {
+  char id[28] = "";
+  int saves = 0;
+  int loads = 0;
+  void load(char *out, size_t n) override {
+    loads++;
+    strncpy(out, id, n - 1);
+    out[n - 1] = 0;
+  }
+  void save(const char *v) override {
+    strncpy(id, v, sizeof id - 1);
+    id[sizeof id - 1] = 0;
+    saves++;
+  }
+};
+
+static BillsState evState(const char *id, const char *type, const char *kind = "") {
+  BillsState s = mockState();
+  strcpy(s.eventId, id);
+  strcpy(s.eventType, type);
+  strcpy(s.eventKind, kind);
+  return s;
+}
+
+static void test_event_kind_to_animation() {
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, animForEvent("TD", ""));
+  TEST_ASSERT_EQUAL(AnimId::FieldGoal, animForEvent("FG", ""));
+  TEST_ASSERT_EQUAL(AnimId::Safety, animForEvent("SAFETY", ""));
+  TEST_ASSERT_EQUAL(AnimId::BillsWin, animForEvent("WIN", ""));
+  TEST_ASSERT_EQUAL(AnimId::TakeawayInt, animForEvent("TAKEAWAY", "INT"));
+  TEST_ASSERT_EQUAL(AnimId::TakeawayFumble, animForEvent("TAKEAWAY", "FUMBLE"));
+  TEST_ASSERT_EQUAL(AnimId::TakeawayGeneric, animForEvent("TAKEAWAY", ""));          // kind missing
+  TEST_ASSERT_EQUAL(AnimId::TakeawayGeneric, animForEvent("TAKEAWAY", nullptr));
+  TEST_ASSERT_EQUAL(AnimId::TakeawayGeneric, animForEvent("TAKEAWAY", "PUNT"));      // unknown kind
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, animForEvent("TD", "INT"));                   // kind only matters for TAKEAWAY
+  TEST_ASSERT_EQUAL(AnimId::None, animForEvent("", ""));
+  TEST_ASSERT_EQUAL(AnimId::None, animForEvent("XYZ", ""));
+  TEST_ASSERT_EQUAL(AnimId::None, animForEvent(nullptr, nullptr));
+  TEST_ASSERT_EQUAL_STRING("PICKED OFF", takeawayWord("INT"));
+  TEST_ASSERT_EQUAL_STRING("FUMBLE", takeawayWord("FUMBLE"));
+  TEST_ASSERT_EQUAL_STRING("TAKEAWAY", takeawayWord(""));
+  TEST_ASSERT_EQUAL_STRING("TAKEAWAY", takeawayWord(nullptr));
+  // The three takeaway animations are the three kind words (pixel check: the kind line is yellow B8 at y12).
+  static Frame f, want;
+  const struct { AnimId id; const char *word; } words[] = {
+      {AnimId::TakeawayInt, "PICKED OFF"}, {AnimId::TakeawayFumble, "FUMBLE"}, {AnimId::TakeawayGeneric, "TAKEAWAY"}};
+  for (const auto &w : words) {
+    const Anim *a = animFor(w.id);
+    TEST_ASSERT_NOT_NULL(a);
+    TEST_ASSERT_TRUE(animDecodeFrame(*a, a->frameCount - 1, f));   // last frame: title bar + kind + BILLS BALL (odd i: red)
+    want.clear();
+    drawTitleBar(want, "TURNOVER", COLOR_BLUE);
+    drawTextCentered(want, w.word, 12, COLOR_YELLOW);
+    drawTextCentered(want, "BILLS BALL", 22, COLOR_RED);
+    assertFrameEquals(want.rgb, f, w.word);
+  }
+  // Direct commands
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, animForCommand("td"));
+  TEST_ASSERT_EQUAL(AnimId::FieldGoal, animForCommand("fg"));
+  TEST_ASSERT_EQUAL(AnimId::Safety, animForCommand("safety"));
+  TEST_ASSERT_EQUAL(AnimId::TakeawayInt, animForCommand("int"));
+  TEST_ASSERT_EQUAL(AnimId::TakeawayFumble, animForCommand("fumble"));
+  TEST_ASSERT_EQUAL(AnimId::TakeawayGeneric, animForCommand("take"));
+  TEST_ASSERT_EQUAL(AnimId::BillsWin, animForCommand("win"));
+  TEST_ASSERT_EQUAL(AnimId::None, animForCommand("nope"));
+  TEST_ASSERT_EQUAL(AnimId::None, animForCommand(""));
+  for (int i = 0; i < ANIM_TABLE_COUNT; i++) TEST_ASSERT_NOT_NULL(animFor((AnimId)i));
+  TEST_ASSERT_NULL(animFor(AnimId::None));
+}
+
+static void test_event_kind_from_relay_cases() {
+  const BillsState i = parseCase("takeaway-int");
+  TEST_ASSERT_EQUAL_STRING("TAKEAWAY", i.eventType);
+  TEST_ASSERT_EQUAL_STRING("INT", i.eventKind);
+  TEST_ASSERT_EQUAL(AnimId::TakeawayInt, animForEvent(i.eventType, i.eventKind));
+  const BillsState fu = parseCase("takeaway-fumble");
+  TEST_ASSERT_EQUAL_STRING("FUMBLE", fu.eventKind);
+  TEST_ASSERT_EQUAL(AnimId::TakeawayFumble, animForEvent(fu.eventType, fu.eventKind));
+  const BillsState td = parseCase("bills-td");
+  TEST_ASSERT_EQUAL_STRING("", td.eventKind);   // no kind on other events
+  // An older relay (no kind) or a null kind -> generic wording
+  const BillsState old = parseStr("{\"state\":\"in\",\"event\":{\"id\":\"1\",\"type\":\"TAKEAWAY\"}}");
+  TEST_ASSERT_EQUAL_STRING("", old.eventKind);
+  TEST_ASSERT_EQUAL(AnimId::TakeawayGeneric, animForEvent(old.eventType, old.eventKind));
+  const BillsState nul = parseStr("{\"state\":\"in\",\"event\":{\"id\":\"1\",\"type\":\"TAKEAWAY\",\"kind\":null}}");
+  TEST_ASSERT_EQUAL(AnimId::TakeawayGeneric, animForEvent(nul.eventType, nul.eventKind));
+}
+
+static void test_event_new_id_plays_once() {
+  FakeStore st;
+  EventPlayer p(&st);
+  p.begin();
+  TEST_ASSERT_EQUAL(1, st.loads);
+  TEST_ASSERT_FALSE(p.active());
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(mockState(), 0, false));   // no event
+  TEST_ASSERT_EQUAL(0, st.saves);
+  const BillsState td = evState("401873105640", "TD");
+  TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(td, 1000, false));
+  TEST_ASSERT_TRUE(p.active());
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, p.currentAnim());
+  TEST_ASSERT_EQUAL(1, st.saves);
+  TEST_ASSERT_EQUAL_STRING("401873105640", st.id);   // persisted when the animation STARTS
+  // Same id again, during and after the animation: nothing.
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(td, 1100, false));
+  const uint32_t total = animTotalMs(*animFor(AnimId::Touchdown));
+  p.update(1000 + total - 1);
+  TEST_ASSERT_TRUE(p.active());
+  p.update(1000 + total);
+  TEST_ASSERT_FALSE(p.active());
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(td, 1000 + total + 10, false));
+  TEST_ASSERT_FALSE(p.active());
+  TEST_ASSERT_EQUAL(1, st.saves);
+  // A different id plays.
+  TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(evState("401873105999", "FG"), 20000, false));
+  TEST_ASSERT_EQUAL(AnimId::FieldGoal, p.currentAnim());
+  TEST_ASSERT_EQUAL(2, st.saves);
+  TEST_ASSERT_EQUAL_STRING("401873105999", st.id);
+  // Invalid / unknown / empty-id events never play.
+  EventPlayer q(&st);
+  BillsState bad = evState("77", "TD");
+  bad.valid = false;
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, q.onState(bad, 0, false));
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, q.onState(evState("78", "BOGUS"), 0, false));
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, q.onState(evState("", "TD"), 0, false));
+  TEST_ASSERT_FALSE(q.active());
+  TEST_ASSERT_EQUAL(2, st.saves);
+  // The takeaway kind picks the animation.
+  TEST_ASSERT_EQUAL(EventDecision::Started, q.onState(evState("80", "TAKEAWAY", "FUMBLE"), 0, false));
+  TEST_ASSERT_EQUAL(AnimId::TakeawayFumble, q.currentAnim());
+  EventPlayer r(&st);
+  TEST_ASSERT_EQUAL(EventDecision::Started, r.onState(evState("81", "TAKEAWAY"), 0, false));
+  TEST_ASSERT_EQUAL(AnimId::TakeawayGeneric, r.currentAnim());
+}
+
+static void test_event_persisted_id_survives_reboot() {
+  FakeStore st;
+  {
+    EventPlayer p(&st);
+    p.begin();
+    TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(evState("A1", "TD"), 0, false));
+  }
+  // "Reboot": a fresh player loads the stored id.
+  EventPlayer p2(&st);
+  p2.begin();
+  TEST_ASSERT_EQUAL_STRING("A1", p2.lastPlayedId());
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p2.onState(evState("A1", "TD"), 500, false));
+  TEST_ASSERT_FALSE(p2.active());
+  TEST_ASSERT_EQUAL(1, st.saves);
+  TEST_ASSERT_EQUAL(EventDecision::Started, p2.onState(evState("A2", "FG"), 600, false));   // new id still plays
+  TEST_ASSERT_EQUAL(2, st.saves);
+  TEST_ASSERT_EQUAL_STRING("A2", st.id);
+  // No store at all (tests / failures): still plays once per id in memory.
+  EventPlayer p3(nullptr);
+  p3.begin();
+  TEST_ASSERT_EQUAL(EventDecision::Started, p3.onState(evState("B", "TD"), 0, false));
+  p3.update(100000);
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p3.onState(evState("B", "TD"), 100001, false));
+}
+
+static void test_event_mock_plays_but_never_persists() {
+  FakeStore st;
+  strcpy(st.id, "REAL1");
+  EventPlayer p(&st);
+  p.begin();
+  const BillsState mock = evState("MOCK1", "TD");
+  TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(mock, 0, true));   // m bills-td triggers the animation
+  TEST_ASSERT_TRUE(p.active());
+  TEST_ASSERT_EQUAL(0, st.saves);
+  TEST_ASSERT_EQUAL_STRING("REAL1", st.id);
+  TEST_ASSERT_EQUAL_STRING("REAL1", p.lastPlayedId());
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(mock, 10, true));   // does not replay every loop
+  p.update(100000);
+  TEST_ASSERT_FALSE(p.active());
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(mock, 100001, true));
+  // Back to live data: the real event that already played does not replay because of the mock.
+  p.clearMock();
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(evState("REAL1", "TD"), 100002, false));
+  TEST_ASSERT_EQUAL(0, st.saves);
+  // ...and the same mock fixture can be shown again after leaving mock mode.
+  TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(mock, 100003, true));
+  TEST_ASSERT_EQUAL(0, st.saves);
+  // A queued mock event does not persist either when it starts.
+  p.update(200000);
+  TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(evState("MOCK2", "FG"), 200000, true));
+  TEST_ASSERT_EQUAL(EventDecision::Queued, p.onState(evState("MOCK3", "SAFETY"), 200010, true));
+  p.update(300000);
+  TEST_ASSERT_EQUAL(AnimId::Safety, p.currentAnim());
+  TEST_ASSERT_EQUAL(0, st.saves);
+}
+
+static void test_event_queue_latest_wins() {
+  FakeStore st;
+  EventPlayer p(&st);
+  p.begin();
+  TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(evState("E1", "TD"), 0, false));
+  TEST_ASSERT_EQUAL(1, st.saves);
+  TEST_ASSERT_EQUAL(EventDecision::Queued, p.onState(evState("E2", "FG"), 500, false));
+  TEST_ASSERT_EQUAL_STRING("E2", p.queuedId());
+  TEST_ASSERT_EQUAL(1, st.saves);   // nothing written until the animation starts
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(evState("E2", "FG"), 600, false));   // same id: no re-queue
+  TEST_ASSERT_EQUAL(EventDecision::Queued, p.onState(evState("E3", "SAFETY"), 700, false));   // latest wins
+  TEST_ASSERT_EQUAL_STRING("E3", p.queuedId());
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(evState("E1", "TD"), 800, false));      // playing id: ignored
+  const uint32_t t1 = animTotalMs(*animFor(AnimId::Touchdown));
+  p.update(t1 - 1);
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, p.currentAnim());
+  p.update(t1);   // TD ends, the queued safety starts
+  TEST_ASSERT_EQUAL(AnimId::Safety, p.currentAnim());
+  TEST_ASSERT_EQUAL_STRING("", p.queuedId());
+  TEST_ASSERT_EQUAL(2, st.saves);
+  TEST_ASSERT_EQUAL_STRING("E3", st.id);   // E2 was superseded and never played
+  const uint32_t t2 = animTotalMs(*animFor(AnimId::Safety));
+  p.update(t1 + t2);
+  TEST_ASSERT_FALSE(p.active());
+  TEST_ASSERT_EQUAL(2, st.saves);
+  // Position goes straight to the new animation's frame 0 at the hand-over.
+  TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(evState("E4", "FG"), t1 + t2 + 5, false));
+  TEST_ASSERT_EQUAL(0, p.position(t1 + t2 + 5).frame);
+}
+
+static void test_event_playback_timeline() {
+  EventPlayer p(nullptr);
+  p.begin();
+  const Anim *td = animFor(AnimId::Touchdown);
+  p.playDirect(AnimId::Touchdown, 5000);
+  AnimPos pos = p.position(5000);
+  TEST_ASSERT_TRUE(pos.active);
+  TEST_ASSERT_EQUAL(0, pos.frame);
+  TEST_ASSERT_FALSE(pos.tail);
+  TEST_ASSERT_EQUAL(0, p.position(5069).frame);
+  TEST_ASSERT_EQUAL(1, p.position(5070).frame);     // 70 ms frames (barber pole)
+  TEST_ASSERT_EQUAL(9, p.position(5000 + 699).frame);
+  TEST_ASSERT_EQUAL(10, p.position(5000 + 700).frame);
+  const uint32_t baked = animBakedMs(*td);
+  TEST_ASSERT_EQUAL(3140, baked);
+  pos = p.position(5000 + baked - 1);
+  TEST_ASSERT_FALSE(pos.tail);
+  TEST_ASSERT_EQUAL(td->frameCount - 1, pos.frame);
+  pos = p.position(5000 + baked);                    // the dynamic tail: live screen, 1500 ms
+  TEST_ASSERT_TRUE(pos.active);
+  TEST_ASSERT_TRUE(pos.tail);
+  TEST_ASSERT_TRUE(p.position(5000 + baked + 1499).tail);
+  TEST_ASSERT_FALSE(p.position(5000 + baked + 1500).active);
+  // Durations: TD 4.64 s total (same as the GIF), win 4.52 s, safety ~2.5 s.
+  TEST_ASSERT_EQUAL(4640, animTotalMs(*td));
+  TEST_ASSERT_EQUAL(4520, animTotalMs(*animFor(AnimId::BillsWin)));
+  TEST_ASSERT_EQUAL(2440, animTotalMs(*animFor(AnimId::Safety)));
+  TEST_ASSERT_EQUAL(2660, animTotalMs(*animFor(AnimId::FieldGoal)));
+  TEST_ASSERT_EQUAL(2460, animTotalMs(*animFor(AnimId::TakeawayInt)));
+  // millis() wrap-around mid-animation
+  p.playDirect(AnimId::FieldGoal, 0xFFFFFF00u);
+  TEST_ASSERT_TRUE(p.position(0xFFFFFF00u + 1000).active);
+  TEST_ASSERT_EQUAL(0, p.position(0xFFFFFF00u).frame);
+  p.update(0xFFFFFF00u + 3000);
+  TEST_ASSERT_FALSE(p.active());
+  // Direct play: replaces the current animation, drops the queue, never persists or dedupes.
+  FakeStore st;
+  EventPlayer q(&st);
+  q.begin();
+  q.onState(evState("X1", "TD"), 0, false);
+  q.onState(evState("X2", "FG"), 10, false);   // queued
+  q.playDirect(AnimId::Safety, 20);
+  TEST_ASSERT_EQUAL(AnimId::Safety, q.currentAnim());
+  TEST_ASSERT_EQUAL_STRING("", q.queuedId());
+  TEST_ASSERT_EQUAL(1, st.saves);
+  q.playDirect(AnimId::Safety, 30);   // again: plays again
+  TEST_ASSERT_TRUE(q.active());
+  q.playDirect(AnimId::None, 40);     // ignored
+  TEST_ASSERT_EQUAL(AnimId::Safety, q.currentAnim());
+  q.stop();
+  TEST_ASSERT_FALSE(q.active());
+}
+
+// ------------------------------------------------------------------ demo mode
+static void test_demo_steps_match_mockups() {
+  static Frame f;
+  struct Want { const char *name; uint32_t t; const uint8_t *px; };
+  const Want w[] = {
+      {"live", 0, EXPECTED_live},
+      {"live", 4000, EXPECTED_live_down},
+      {"live", 5999, EXPECTED_live_down},
+      {"redzone", 0, EXPECTED_redzone_label},
+      {"redzone", 700, EXPECTED_redzone_down},
+      {"redzone", 2000, EXPECTED_redzone_label},
+      {"halftime", 0, EXPECTED_halftime},
+      {"final win", 0, EXPECTED_final_win},
+      {"final loss", 0, EXPECTED_final_loss},
+      {"next game", 0, EXPECTED_next_game},
+      {"next game", 3000, EXPECTED_next_game_time},
+      {"next game", 6000, EXPECTED_next_game_tv},
+      {"next game < 24 h", 0, EXPECTED_next_game_cd2_lt24},
+      {"game day", 0, EXPECTED_gameday},
+      {"offseason clock", 0, EXPECTED_offseason},
+      {"wifi setup", 0, EXPECTED_wifi_setup},
+      {"no internet", 0, EXPECTED_no_wifi},
+  };
+  for (const Want &x : w) {
+    const DemoStep *step = nullptr;
+    for (int i = 0; i < demoStepCount(); i++)
+      if (!strcmp(demoStep(i).name, x.name)) step = &demoStep(i);
+    TEST_ASSERT_NOT_NULL_MESSAGE(step, x.name);
+    BillsState s;
+    SelectInput in;
+    demoPrepare(*step, x.t, s, in);
+    renderScreen(f, chooseScreen(s, in), s, in);
+    char label[64];
+    snprintf(label, sizeof label, "demo %s @%u", x.name, (unsigned)x.t);
+    assertFrameEquals(x.px, f, label);
+  }
+}
+
+static void test_demo_covers_everything_and_renders() {
+  bool seen[ANIM_TABLE_COUNT] = {};
+  static Frame f;
+  for (int i = 0; i < demoStepCount(); i++) {
+    const DemoStep &st = demoStep(i);
+    if (st.anim != AnimId::None) seen[(int)st.anim] = true;
+    for (uint32_t t = 0; t < 12000; t += 700) {
+      BillsState s;
+      SelectInput in;
+      demoPrepare(st, t, s, in);
+      renderScreen(f, chooseScreen(s, in), s, in);
+      renderAnimTail(f, AnimTail::Live, s, in);
+      renderAnimTail(f, AnimTail::Final, s, in);
+    }
+  }
+  for (int i = 0; i < ANIM_TABLE_COUNT; i++) TEST_ASSERT_TRUE_MESSAGE(seen[i], animFor((AnimId)i)->name);
+  TEST_ASSERT_EQUAL_STRING(demoStep(0).name, demoStep(demoStepCount()).name);   // wraps
+  // Playing every animation through its whole timeline renders every frame.
+  for (int i = 0; i < ANIM_TABLE_COUNT; i++) {
+    EventPlayer p(nullptr);
+    p.playDirect((AnimId)i, 0);
+    const uint32_t total = animTotalMs(*animFor((AnimId)i));
+    BillsState s = tdState();
+    for (uint32_t t = 0; t < total; t += 20) {
+      const AnimPos pos = p.position(t);
+      TEST_ASSERT_TRUE(pos.active);
+      if (pos.tail) renderAnimTail(f, animFor(pos.anim)->tail, s, SelectInput());
+      else TEST_ASSERT_TRUE(animDecodeFrame(*animFor(pos.anim), pos.frame, f));
+    }
+    TEST_ASSERT_FALSE(p.position(total).active);
+  }
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_live);
@@ -659,5 +1211,19 @@ int main() {
   RUN_TEST(test_parse_extras);
   RUN_TEST(test_quarter_text);
   RUN_TEST(test_down_line_text);
+  RUN_TEST(test_anim_decoder_matches_gifs);
+  RUN_TEST(test_anim_decoder_rejects_corrupt_data);
+  RUN_TEST(test_dynamic_tail_matches_gif_last_frames);
+  RUN_TEST(test_redzone_frames_match_gif);
+  RUN_TEST(test_redzone_alternation_timing);
+  RUN_TEST(test_event_kind_to_animation);
+  RUN_TEST(test_event_kind_from_relay_cases);
+  RUN_TEST(test_event_new_id_plays_once);
+  RUN_TEST(test_event_persisted_id_survives_reboot);
+  RUN_TEST(test_event_mock_plays_but_never_persists);
+  RUN_TEST(test_event_queue_latest_wins);
+  RUN_TEST(test_event_playback_timeline);
+  RUN_TEST(test_demo_steps_match_mockups);
+  RUN_TEST(test_demo_covers_everything_and_renders);
   return UNITY_END();
 }

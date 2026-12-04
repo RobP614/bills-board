@@ -46,6 +46,10 @@ constexpr uint32_t OFFLINE_SCREEN_MS = 2UL * 60 * 1000;   // show no_wifi after 
 constexpr uint32_t BOOT_HOLD_MS = 5000;      // hold BOOT this long: erase WiFi + reboot into the portal
 constexpr uint32_t LIVE_CLOCK_MS = 4000;     // live screen: clock line, then ...
 constexpr uint32_t LIVE_DOWN_MS = 2000;      // ... down line (only when dd is non-empty)
+// Red zone (BUF ball inside the opponent 20): the bottom line alternates the RED ZONE bar with the down
+// line (the clock line if dd is empty); the red rails stay on. Matches redzone.gif (0.7 s / 1.3 s).
+constexpr uint32_t RED_ZONE_LABEL_MS = 700;
+constexpr uint32_t RED_ZONE_DOWN_MS = 1300;
 
 // ---- Idle screens (SPEC section 5): in-season rotation = countdown, then the off-season clock ----
 constexpr uint32_t ROTATE_COUNTDOWN_MS = 20000;   // next-game countdown screen

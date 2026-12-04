@@ -3,7 +3,7 @@
  * ESPN field shapes: see test/fixtures/FIELD_NOTES.md.
  */
 import { DEFAULT_OPP_COLORS, opponentColors } from "./colors";
-import type { BillsInputs, BillsResponse, EventType, GameState, Json } from "./types";
+import type { BillsInputs, BillsResponse, EventType, GameState, Json, TakeawayKind } from "./types";
 
 /** An event is only announced while its play is at most this old (seconds). */
 export const EVENT_WINDOW_S = 240;
@@ -277,6 +277,13 @@ function nextOut(g: GameInfo | null): BillsResponse["next"] {
 interface EventOut {
   id: string;
   type: EventType;
+  /** Only for TAKEAWAY. */
+  kind?: TakeawayKind;
+}
+
+/** INT for interception play types, FUMBLE for everything else TAKEAWAY_RE accepts (fumble recoveries/returns). */
+function takeawayKind(typeText: string): TakeawayKind {
+  return /interception/i.test(typeText) ? "INT" : "FUMBLE";
 }
 
 function classifyScore(typeText: string, scoringTypeName: string): "TD" | "FG" | "SAFETY" | null {
@@ -322,6 +329,10 @@ function flattenPlays(summary: Json, gameId: string): PlayRef[] {
   return plays;
 }
 
+function eventOut(c: EventOut): EventOut {
+  return c.kind ? { id: c.id, type: c.type, kind: c.kind } : { id: c.id, type: c.type };
+}
+
 function summaryUsable(summary: Json): boolean {
   return Array.isArray(summary?.scoringPlays) || !!summary?.drives;
 }
@@ -333,6 +344,7 @@ function eventFromSummary(summary: Json, gameId: string, bufId: string, nowMs: n
   interface Cand {
     id: string;
     type: EventType;
+    kind?: TakeawayKind;
     seq: number;
     wallMs: number | null;
   }
@@ -350,7 +362,7 @@ function eventFromSummary(summary: Json, gameId: string, bufId: string, nowMs: n
     // TD beats TAKEAWAY for pick-sixes: never overwrite a scoring candidate.
     if (cands.has(p.id)) continue;
     if (p.startTeam && p.startTeam !== bufId && p.endTeam === bufId && TAKEAWAY_RE.test(p.typeText)) {
-      cands.set(p.id, { id: p.id, type: "TAKEAWAY", seq: p.seq, wallMs: p.wallMs });
+      cands.set(p.id, { id: p.id, type: "TAKEAWAY", kind: takeawayKind(p.typeText), seq: p.seq, wallMs: p.wallMs });
     }
   }
 
@@ -360,13 +372,13 @@ function eventFromSummary(summary: Json, gameId: string, bufId: string, nowMs: n
 
   if (best.wallMs !== null) {
     const ageS = (nowMs - best.wallMs) / 1000;
-    return ageS <= EVENT_WINDOW_S && ageS >= -FUTURE_SKEW_S ? { id: best.id, type: best.type } : null;
+    return ageS <= EVENT_WINDOW_S && ageS >= -FUTURE_SKEW_S ? eventOut(best) : null;
   }
   // No wallclock: only if it is among the last few plays of the game.
   if (!plays.length) return null;
   const seqs = plays.map((p) => p.seq).sort((a, b) => a - b);
   const threshold = seqs[Math.max(0, seqs.length - NO_WALLCLOCK_TAIL)];
-  return best.seq >= threshold ? { id: best.id, type: best.type } : null;
+  return best.seq >= threshold ? eventOut(best) : null;
 }
 
 /** Fallback when the summary is unavailable: classify the scoreboard's situation.lastPlay. */
@@ -382,7 +394,7 @@ function eventFromLastPlay(situation: Json, bufId: string): EventOut | null {
   }
   const start = str(lp?.start?.team?.id);
   const end = str(lp?.end?.team?.id);
-  if (start && start !== bufId && end === bufId && TAKEAWAY_RE.test(typeText)) return { id, type: "TAKEAWAY" };
+  if (start && start !== bufId && end === bufId && TAKEAWAY_RE.test(typeText)) return { id, type: "TAKEAWAY", kind: takeawayKind(typeText) };
   return null;
 }
 

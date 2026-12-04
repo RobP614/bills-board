@@ -1,7 +1,9 @@
-/** Relay contract for GET /bills — SPEC §4. Do not add/rename fields (except optional `stale`). */
+/** Relay contract for GET /bills — SPEC §4. Do not add/rename fields (except optional `stale` and `event.kind`). */
 
 export type GameState = "pre" | "in" | "post" | "none";
 export type EventType = "TD" | "FG" | "SAFETY" | "TAKEAWAY" | "WIN";
+/** Optional detail on a TAKEAWAY event (additive contract field; boards tolerate it missing). */
+export type TakeawayKind = "INT" | "FUMBLE";
 
 export interface BillsResponse {
   v: 1;
@@ -15,7 +17,7 @@ export interface BillsResponse {
   dd: string;
   spot: string;
   redzone: boolean;
-  event: { id: string; type: EventType } | null;
+  event: { id: string; type: EventType; kind?: TakeawayKind } | null;
   next: { day: string; time: string; opp: string; tv: string; kickoff: number } | null;
   poll: number;
   ts: number;

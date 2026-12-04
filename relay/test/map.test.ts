@@ -277,7 +277,10 @@ describe("event rules", () => {
     expect(withLp({ type: { text: "Safety" }, team: { id: "2" } })).toEqual({ id: "99", type: "SAFETY" });
     expect(
       withLp({ type: { text: "Pass Interception Return" }, team: { id: "2" }, start: { team: { id: "17" } }, end: { team: { id: "2" } } }),
-    ).toEqual({ id: "99", type: "TAKEAWAY" });
+    ).toEqual({ id: "99", type: "TAKEAWAY", kind: "INT" });
+    expect(
+      withLp({ type: { text: "Fumble Recovery (Opponent)" }, team: { id: "2" }, start: { team: { id: "17" } }, end: { team: { id: "2" } } }),
+    ).toEqual({ id: "99", type: "TAKEAWAY", kind: "FUMBLE" });
     expect(withLp({ type: { text: "Passing Touchdown" }, team: { id: "17" } })).toBeNull();
     expect(
       withLp({ type: { text: "Pass Interception Return" }, team: { id: "17" }, start: { team: { id: "2" } }, end: { team: { id: "17" } } }),
@@ -312,7 +315,17 @@ describe("real ESPN summaries (BUF @ HOU 401872660)", () => {
   });
 
   it("Sack Opp Fumble Recovery (real play 4018726604486) is a TAKEAWAY", () => {
-    expect(at(summaryHou, "401872660", plusS("2026-09-13T20:17:16Z", 10)).event).toEqual({ id: "4018726604486", type: "TAKEAWAY" });
+    expect(at(summaryHou, "401872660", plusS("2026-09-13T20:17:16Z", 10)).event).toEqual({ id: "4018726604486", type: "TAKEAWAY", kind: "FUMBLE" });
+  });
+
+  it("kind is INT / FUMBLE only on TAKEAWAY; other events omit it", () => {
+    expect(caseByName("takeaway-int").expected.event.kind).toBe("INT");
+    expect(caseByName("takeaway-fumble").expected.event.kind).toBe("FUMBLE");
+    for (const n of ["bills-td", "bills-fg", "bills-safety", "final-win"]) {
+      const ev = run(caseByName(n)).event;
+      expect(ev).not.toBeNull();
+      expect(ev).not.toHaveProperty("kind");
+    }
   });
 
   it("opponent scores and own-fumble recoveries are not events", () => {

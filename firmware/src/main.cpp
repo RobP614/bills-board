@@ -1,6 +1,7 @@
-// Bills Board firmware -- Phase 3: WiFi (captive portal), NTP, relay polling, live/final/halftime/
-// idle screens. Drawing is portable (src/render): screens draw into a Frame, display.cpp shows it.
+// Bills Board firmware -- Phase 4: WiFi (captive portal), NTP, relay polling, all screens, event
+// animations, demo mode. Drawing is portable (src/render): screens draw into a Frame, display.cpp shows it.
 #include <Arduino.h>
+#include <Preferences.h>
 #include <string.h>
 #include <time.h>
 
@@ -8,11 +9,17 @@
 #include "config.h"
 #include "display.h"
 #include "model/bills_state.h"
+#include "model/demo.h"
+#include "model/event_player.h"
 #include "net.h"
 #include "pins.h"
 #include "relay.h"
 #include "render/frame.h"
 #include "render/screens.h"
+
+#ifndef BB_DEMO
+#define BB_DEMO 0   // -DBB_DEMO=1 boots straight into demo mode (pio env "demo")
+#endif
 
 static Frame frame;
 static Frame shown;            // what is on the panel now (present only on change)
@@ -23,6 +30,34 @@ enum class Override : uint8_t { None, Calibration, TestOrientation, TestBars };
 static Override override_ = Override::None;
 static uint8_t calLevel = CAL_START;
 static uint32_t lastOnlineMs = 0;
+
+// Last played event id in NVS (namespace "bb", key "evid"), so a reboot never replays the same event.
+class NvsEventIdStore : public EventIdStore {
+ public:
+  void load(char *out, size_t n) override {
+    Preferences p;
+    p.begin("bb", false);   // read-write: opening a missing namespace read-only logs an error
+    const String v = p.getString("evid", "");
+    p.end();
+    strncpy(out, v.c_str(), n - 1);
+    out[n - 1] = 0;
+  }
+  void save(const char *id) override {
+    Preferences p;
+    p.begin("bb", false);
+    p.putString("evid", id);
+    p.end();
+  }
+};
+static NvsEventIdStore evStore;
+static EventPlayer player(&evStore);
+static bool prevMock = false;
+
+// Demo mode (serial `d`, or -DBB_DEMO=1): loops every screen and animation with built-in sample data.
+static bool demoOn = false;
+static int demoIdx = 0;
+static uint32_t demoStepStart = 0;
+static bool demoAnimStarted = false;
 
 static int pct(uint8_t b) { return (b * 100 + 127) / 255; }
 
@@ -57,6 +92,8 @@ static void printHelp() {
   Serial.println("  s          status: state, screen, WiFi, RSSI, time, last poll");
   Serial.println("  r          poll the relay now");
   Serial.println("  m <name>   show a relay mock fixture (m list = names, m live = back to real data)");
+  Serial.println("  a <type>   play an animation now: td | fg | safety | int | fumble | take | win");
+  Serial.println("  d          toggle demo mode: loop every screen and animation (no network needed)");
   Serial.println("  W          erase saved WiFi and reboot into the setup portal (same as BOOT held 5 s)");
   Serial.println("  t          hardware test screens: orientation -> color bars -> off");
   Serial.println("  w          calibration: full-screen white, up to BRIGHTNESS_CAP");
@@ -147,11 +184,42 @@ static void calStep(int delta) {
   showCalibration();
 }
 
-static void handleLine(char *line) {   // "m <name>"
+static void stopDemo() {
+  if (!demoOn) return;
+  demoOn = false;
+  player.stop();
+  haveShown = false;
+  Serial.println("demo off");
+}
+
+static void startDemo() {
+  leaveOverride();
+  player.stop();
+  demoOn = true;
+  demoIdx = 0;
+  demoStepStart = millis();
+  demoAnimStarted = false;
+  haveShown = false;
+  Serial.println("demo on (d again to stop)");
+  Serial.printf("demo: %s\n", demoStep(0).name);
+}
+
+static void handleLine(char *line) {   // "m <name>" or "a <type>"
   char *arg = line + 1;
   while (*arg == ' ') arg++;
   char *end = arg + strlen(arg);
   while (end > arg && (end[-1] == ' ' || end[-1] == '\r')) *--end = 0;
+  if (line[0] == 'a') {
+    const AnimId id = animForCommand(arg);
+    if (id == AnimId::None) {
+      Serial.println("usage: a <td|fg|safety|int|fumble|take|win>");
+    } else {
+      leaveOverride();
+      player.playDirect(id, millis());
+      Serial.printf("animation: %s\n", animFor(id)->name);
+    }
+    return;
+  }
   if (!*arg) {
     Serial.println("usage: m <name> | m list | m live");
   } else if (!strcmp(arg, "list")) {
@@ -171,6 +239,10 @@ static void handleChar(char c) {
         relayForcePoll();
         Serial.println("polling now");
       }
+      break;
+    case 'd':
+      if (demoOn) stopDemo();
+      else startDemo();
       break;
     case 'W': netEraseAndReboot(); break;
     case 't': cycleTest(); break;
@@ -202,11 +274,11 @@ static void pollSerial() {
   while (Serial.available()) {
     const char c = (char)Serial.read();
     if (!lineMode) {
-      if (c == 'm') {
+      if (c == 'm' || c == 'a') {
         lineMode = true;
         len = 0;
-        line[len++] = 'm';
-        Serial.print("m");
+        line[len++] = c;
+        Serial.print(c);
       } else {
         handleChar(c);
       }
@@ -227,11 +299,73 @@ static void pollSerial() {
   }
 }
 
-// ---------------------------------------------------------------- normal screens
+// ---------------------------------------------------------------- normal screens + animations
+// Show `frame` on the panel only when it changed (the countdown/clock change every second).
+static void presentIfChanged() {
+  if (!haveShown || memcmp(frame.rgb, shown.rgb, sizeof frame.rgb) != 0) {
+    displayPresent(frame);
+    memcpy(shown.rgb, frame.rgb, sizeof frame.rgb);
+    haveShown = true;
+  }
+}
+
+// Draws the current animation position into `frame` (baked frame, or the dynamic live/final last frame).
+static void drawAnimation(const AnimPos &pos, const BillsState &s, const SelectInput &in) {
+  const Anim *a = animFor(pos.anim);
+  if (pos.tail) {
+    renderAnimTail(frame, a->tail, s, in);
+  } else if (!animDecodeFrame(*a, pos.frame, frame)) {
+    frame.clear();   // corrupt data: never crash, just blank
+  }
+}
+
+static void runDemo(uint32_t now) {
+  const DemoStep &step = demoStep(demoIdx);
+  BillsState s;
+  SelectInput in;
+  demoPrepare(step, now - demoStepStart, s, in);
+  bool done = false;
+  if (step.anim == AnimId::None) {
+    renderScreen(frame, chooseScreen(s, in), s, in);
+    done = now - demoStepStart >= step.ms;
+  } else {
+    if (!demoAnimStarted) {
+      player.playDirect(step.anim, now);
+      demoAnimStarted = true;
+    }
+    player.update(now);
+    const AnimPos pos = player.position(now);
+    if (pos.active) drawAnimation(pos, s, in);
+    else done = true;
+  }
+  presentIfChanged();
+  if (done) {
+    demoIdx = (demoIdx + 1) % demoStepCount();
+    demoStepStart = now;
+    demoAnimStarted = false;
+    Serial.printf("demo: %s\n", demoStep(demoIdx).name);
+  }
+}
+
 static void drawNormal() {
   const uint32_t now = millis();
+  if (demoOn) {
+    runDemo(now);
+    return;
+  }
   BillsState s;
-  relayGet(s);   // leaves s invalid (default) if nothing arrived yet
+  bool mock = false;
+  relayGet(s, &mock);   // leaves s invalid (default) if nothing arrived yet
+  if (prevMock && !mock) player.clearMock();
+  prevMock = mock;
+
+  // A new event id starts its animation (once); a newer one mid-animation queues. Mocks play but never persist.
+  const EventDecision d = player.onState(s, now, mock);
+  if (d != EventDecision::Ignored) {
+    Serial.printf("event %s%s%s id=%s -> %s%s\n", s.eventType, s.eventKind[0] ? "/" : "", s.eventKind, s.eventId,
+                  d == EventDecision::Started ? "playing" : "queued", mock ? " (mock, not saved)" : "");
+  }
+  player.update(now);
 
   const RelayStatus st = relayStatus();
   if ((netConnected() && st.fails == 0) || st.mock) lastOnlineMs = now;
@@ -256,15 +390,13 @@ static void drawNormal() {
   prevState = s.valid ? s.state : GameState::None;
   in.postSince = postSince;
 
-  const ScreenKind kind = chooseScreen(s, in);
-  renderScreen(frame, kind, s, in);
-
-  // The countdown/clock change every second; everything else only when the data does.
-  if (!haveShown || memcmp(frame.rgb, shown.rgb, sizeof frame.rgb) != 0) {
-    displayPresent(frame);
-    memcpy(shown.rgb, frame.rgb, sizeof frame.rgb);
-    haveShown = true;
+  const AnimPos pos = player.position(now);
+  if (pos.active) {
+    drawAnimation(pos, s, in);
+  } else {
+    renderScreen(frame, chooseScreen(s, in), s, in);
   }
+  presentIfChanged();
 }
 
 // ---------------------------------------------------------------- Arduino
@@ -280,14 +412,17 @@ void setup() {
   screenSplash(frame);
   displayPresent(frame);
 
+  player.begin();   // loads the last played event id from NVS
+  Serial.printf("last played event id: \"%s\"\n", player.lastPlayedId());
   netBegin();
   relayBegin();
   lastOnlineMs = millis();
+  if (BB_DEMO) startDemo();
 }
 
 void loop() {
   pollSerial();
   netLoop();
   if (override_ == Override::None) drawNormal();
-  delay(20);
+  delay(player.active() ? 5 : 20);
 }

@@ -62,6 +62,7 @@ bool parseBills(const char *json, size_t len, BillsState &out) {
 
   copyStr(s.eventId, sizeof s.eventId, root["event"]["id"] | "");
   copyStr(s.eventType, sizeof s.eventType, root["event"]["type"] | "");
+  copyStr(s.eventKind, sizeof s.eventKind, root["event"]["kind"] | "");
 
   copyStr(s.nextDay, sizeof s.nextDay, root["next"]["day"] | "");
   copyStr(s.nextTime, sizeof s.nextTime, root["next"]["time"] | "");

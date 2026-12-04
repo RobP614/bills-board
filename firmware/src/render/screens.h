@@ -27,8 +27,11 @@ int drawGroup(Frame &f, const TextPart *parts, int n, int yBottom, int cx = FRAM
 
 // --- Screens ---------------------------------------------------------------------------------------
 // Live. downLine=false: quarter + clock; true: down line (falls back to the clock if dd is empty).
-// Red-zone rails are drawn statically when s.redzone (blink is Phase 4).
+// Red-zone rails are always drawn when s.redzone.
 void screenLive(Frame &f, const BillsState &s, bool downLine);
+// Red-zone label half of the alternation (redzone.gif frame 0): the live screen with the bottom line
+// (y23-31) replaced by a red bar and "RED ZONE" in white.
+void screenRedZoneLabel(Frame &f, const BillsState &s);
 void screenHalftime(Frame &f, const BillsState &s);
 void screenFinal(Frame &f, const BillsState &s);   // W/L chosen from the scores
 void screenWifiSetup(Frame &f);
@@ -48,7 +51,7 @@ void screenNextGameStatic(Frame &f, const BillsState &s);
 
 // --- Screen selection (main-loop logic, portable so it can be tested) -------------------------------
 enum class ScreenKind : uint8_t {
-  Splash, Live, LiveDown, Halftime, FinalWin, FinalLoss,
+  Splash, Live, LiveDown, LiveRedZone, Halftime, FinalWin, FinalLoss,
   NextGame, GameDay, Offseason, NextGameStatic, WifiSetup, NoWifi
 };
 const char *screenName(ScreenKind k);
@@ -58,11 +61,13 @@ struct SelectInput {
   bool offlineLong = false;
   bool downPhase = false;    // the 2 s "down line" half of the 4 s / 2 s live alternation
   int64_t now = 0;           // epoch seconds from the board clock; 0 = unknown (falls back to state.ts)
-  uint32_t phaseMs = 0;      // monotonic ms, drives the rotations
+  uint32_t phaseMs = 0;      // monotonic ms, drives the rotations (and the 2 s red-zone alternation)
   int64_t postSince = 0;     // epoch when the board first saw state "post" (0 = unknown: show the final)
 };
 
 // Priority: portal open -> WifiSetup; offline > 2 min -> NoWifi; no data -> Splash; then by state.
+// state in + redzone (not halftime): phaseMs % 2000 < 700 -> LiveRedZone (RED ZONE bar), else the down line
+// (LiveDown; Live with the clock if dd is empty); in.downPhase is ignored then.
 // pre/none: game day -> GameDay; kickoff within 21 days -> NextGame (20 s) / Offseason (10 s) rotation;
 // otherwise Offseason. post: final until 06:00 Eastern the next day, then the pre/none rules.
 ScreenKind chooseScreen(const BillsState &s, const SelectInput &in);

@@ -17,7 +17,9 @@ struct RelayStatus {
 };
 
 void relayBegin();
-bool relayGet(BillsState &out);          // copy of the latest good state; false if none yet
+// Copy of the latest good state; false if none yet. `mock` (optional) says, atomically with the copy,
+// whether that state came from a ?mock= fixture.
+bool relayGet(BillsState &out, bool *mock = nullptr);
 RelayStatus relayStatus();
 void relayForcePoll();                   // poll as soon as possible (serial 'r')
 void relayShowMock(const char *name);    // fetch ?mock=<name> once and hold it ("live" = back to real data)

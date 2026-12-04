@@ -191,8 +191,9 @@ void relayBegin() {
   xTaskCreatePinnedToCore(pollTask, "relay", 16384, nullptr, 1, nullptr, 0);
 }
 
-bool relayGet(BillsState &out) {
+bool relayGet(BillsState &out, bool *mock) {
   Lock l;
+  if (mock) *mock = status.mock;
   if (!latest.valid) return false;
   out = latest;
   return true;

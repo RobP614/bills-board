@@ -518,7 +518,8 @@
   "redzone": false,
   "event": {
    "id": "401873105660",
-   "type": "TAKEAWAY"
+   "type": "TAKEAWAY",
+   "kind": "FUMBLE"
   }
  }
 }

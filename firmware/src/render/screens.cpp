@@ -60,6 +60,12 @@ void screenLive(Frame &f, const BillsState &s, bool downLine) {
   }
 }
 
+void screenRedZoneLabel(Frame &f, const BillsState &s) {
+  screenLive(f, s, true);
+  f.rect(0, 23, 63, 31, COLOR_RED);
+  drawTextCentered(f, "RED ZONE", 24, COLOR_WHITE);
+}
+
 void screenHalftime(Frame &f, const BillsState &s) {
   f.clear();
   drawHeader(f, s.oppAbbr, s.bufTo, s.oppTo, s.oppBg);
@@ -195,6 +201,7 @@ const char *screenName(ScreenKind k) {
     case ScreenKind::Splash: return "splash";
     case ScreenKind::Live: return "live";
     case ScreenKind::LiveDown: return "live_down";
+    case ScreenKind::LiveRedZone: return "redzone_label";
     case ScreenKind::Halftime: return "halftime";
     case ScreenKind::FinalWin: return "final_win";
     case ScreenKind::FinalLoss: return "final_loss";
@@ -248,6 +255,10 @@ ScreenKind chooseScreen(const BillsState &s, const SelectInput &in) {
   switch (s.state) {
     case GameState::In:
       if (!strcmp(s.q, "HALF")) return ScreenKind::Halftime;
+      if (s.redzone) {
+        if (in.phaseMs % (RED_ZONE_LABEL_MS + RED_ZONE_DOWN_MS) < RED_ZONE_LABEL_MS) return ScreenKind::LiveRedZone;
+        return s.dd[0] ? ScreenKind::LiveDown : ScreenKind::Live;
+      }
       return (in.downPhase && s.dd[0]) ? ScreenKind::LiveDown : ScreenKind::Live;
     case GameState::Post:
       if (finalStillShown(s, in)) return s.bufScore > s.oppScore ? ScreenKind::FinalWin : ScreenKind::FinalLoss;
@@ -267,6 +278,7 @@ void renderScreen(Frame &f, ScreenKind k, const BillsState &s, const SelectInput
     case ScreenKind::Splash: screenSplash(f); break;
     case ScreenKind::Live: screenLive(f, s, false); break;
     case ScreenKind::LiveDown: screenLive(f, s, true); break;
+    case ScreenKind::LiveRedZone: screenRedZoneLabel(f, s); break;
     case ScreenKind::Halftime: screenHalftime(f, s); break;
     case ScreenKind::FinalWin:
     case ScreenKind::FinalLoss: screenFinal(f, s); break;

@@ -364,8 +364,11 @@ def field_goal():
     return frames
 
 
+TAKEAWAY_KINDS = {"INT": "PICKED OFF", "FUMBLE": "FUMBLE", None: "TAKEAWAY"}   # SPEC section 5 wording by event.kind
+
+
 def takeaway(kind="PICKED OFF"):
-    """kind: 'PICKED OFF' (interception) or 'FUMBLE'."""
+    """kind word: 'PICKED OFF' (interception), 'FUMBLE', or the generic 'TAKEAWAY' (relay sent no kind)."""
     frames = []
     for i in range(8):
         cv = Canvas(RED if i % 2 == 0 else BLUE)
@@ -376,6 +379,27 @@ def takeaway(kind="PICKED OFF"):
         title_bar(cv, "TURNOVER")
         ctext(cv, kind, 12, YEL, B8)
         ctext(cv, "BILLS BALL", 22, RED if i % 2 else WHT, B8)
+        frames.append((cv, 150))
+    return frames
+
+
+def safety():
+    """Bills defense safety: field_goal-like flashing without goalposts. 'SAFETY' is 70 px at F5 x2 and 74 px at
+    B8 x2 (>62), so the headline is B8 at 1x (37 px), then '+2' in B12 at 2x like field_goal's '+3'. ~2.5 s."""
+    frames = []
+    for i in range(4):                      # full-screen flash
+        cv = Canvas(RED if i % 2 == 0 else BLUE)
+        ctext(cv, "SAFETY", 12, WHT, B8)
+        frames.append((cv, 100))
+    for i in range(6):                      # SAFETY headline + confetti
+        cv = Canvas()
+        ctext(cv, "SAFETY", 12, YEL if i % 2 else WHT, B8)
+        confetti(cv, 8, 300 + i)
+        frames.append((cv, 140))
+    for i in range(8):                      # +2
+        cv = Canvas()
+        ctext(cv, "+2", 4, BLUE if i % 2 else RED, B12, 2)
+        confetti(cv, 8, 320 + i)
         frames.append((cv, 150))
     return frames
 
@@ -446,7 +470,7 @@ def make_sheet(stills, anims, keys):
     tw_, th_ = W * CELL // 2, H * CELL // 2
     tiles = [(n, led_preview(c)) for n, c in stills]
     for n, frames in anims:
-        for k in keys[n]:
+        for k in keys.get(n, []):
             tiles.append((f"{n} f{k}", led_preview(frames[k][0])))
     cols, pad, lab = 3, 10, 22
     rows = (len(tiles) + cols - 1) // cols
@@ -485,6 +509,9 @@ if __name__ == "__main__":
         ("touchdown", touchdown()),
         ("field_goal", field_goal()),
         ("takeaway", takeaway()),
+        ("takeaway_fumble", takeaway("FUMBLE")),
+        ("takeaway_generic", takeaway("TAKEAWAY")),
+        ("safety", safety()),
         ("bills_win", bills_win()),
     ]
     for n, fr in anims:
@@ -493,6 +520,8 @@ if __name__ == "__main__":
             "touchdown": [0, 5, 10, 12, 24, 30],
             "field_goal": [0, 4, 8, 14, 18, 23],
             "takeaway": [0, 1, 8, 12],
+            "takeaway_generic": [12],
+            "safety": [0, 4, 10, 14],
             "bills_win": [0, 5, 9, 14, 20, 24]}
     make_sheet(stills, anims, keys)
     print("done")

@@ -1,0 +1,136 @@
+#include "event_player.h"
+
+#include <string.h>
+
+#include "../gen/anims_gen.h"
+
+static bool eq(const char *a, const char *b) { return a && b && !strcmp(a, b); }
+
+AnimId animForEvent(const char *type, const char *kind) {
+  if (!type) return AnimId::None;
+  if (eq(type, "TD")) return AnimId::Touchdown;
+  if (eq(type, "FG")) return AnimId::FieldGoal;
+  if (eq(type, "SAFETY")) return AnimId::Safety;
+  if (eq(type, "WIN")) return AnimId::BillsWin;
+  if (eq(type, "TAKEAWAY")) {
+    if (eq(kind, "INT")) return AnimId::TakeawayInt;
+    if (eq(kind, "FUMBLE")) return AnimId::TakeawayFumble;
+    return AnimId::TakeawayGeneric;   // kind missing (older relay) or unknown
+  }
+  return AnimId::None;
+}
+
+AnimId animForCommand(const char *arg) {
+  if (!arg) return AnimId::None;
+  if (eq(arg, "td")) return AnimId::Touchdown;
+  if (eq(arg, "fg")) return AnimId::FieldGoal;
+  if (eq(arg, "safety")) return AnimId::Safety;
+  if (eq(arg, "int")) return AnimId::TakeawayInt;
+  if (eq(arg, "fumble")) return AnimId::TakeawayFumble;
+  if (eq(arg, "take")) return AnimId::TakeawayGeneric;
+  if (eq(arg, "win")) return AnimId::BillsWin;
+  return AnimId::None;
+}
+
+const Anim *animFor(AnimId id) {
+  const int i = (int)id;
+  return (id != AnimId::None && i >= 0 && i < ANIM_TABLE_COUNT) ? ANIM_TABLE[i] : nullptr;
+}
+
+const char *takeawayWord(const char *kind) {
+  if (eq(kind, "INT")) return "PICKED OFF";
+  if (eq(kind, "FUMBLE")) return "FUMBLE";
+  return "TAKEAWAY";
+}
+
+void renderAnimTail(Frame &f, AnimTail tail, const BillsState &s, const SelectInput &in) {
+  const ScreenKind k = chooseScreen(s, in);
+  if (tail == AnimTail::Live && (k == ScreenKind::Live || k == ScreenKind::LiveDown || k == ScreenKind::LiveRedZone)) {
+    screenLive(f, s, false);   // render.py: the clock line, rails if red zone
+  } else if (tail == AnimTail::Final && s.valid && s.state == GameState::Post) {
+    screenFinal(f, s);
+  } else {
+    renderScreen(f, k, s, in);
+  }
+}
+
+static void copyId(char *dst, size_t n, const char *src) {
+  strncpy(dst, src ? src : "", n - 1);
+  dst[n - 1] = 0;
+}
+
+void EventPlayer::begin() {
+  lastId_[0] = 0;
+  if (store_) store_->load(lastId_, sizeof lastId_);
+  lastId_[sizeof lastId_ - 1] = 0;
+}
+
+void EventPlayer::start(AnimId id, uint32_t nowMs) {
+  anim_ = id;
+  startMs_ = nowMs;
+}
+
+void EventPlayer::startEvent(const char *id, AnimId anim, bool mock, uint32_t nowMs) {
+  if (mock) {
+    copyId(mockId_, sizeof mockId_, id);
+  } else {
+    copyId(lastId_, sizeof lastId_, id);
+    if (store_) store_->save(lastId_);   // only when an animation starts
+  }
+  start(anim, nowMs);
+}
+
+EventDecision EventPlayer::onState(const BillsState &s, uint32_t nowMs, bool mock) {
+  if (!s.valid || !s.eventId[0] || !s.eventType[0]) return EventDecision::Ignored;
+  const AnimId anim = animForEvent(s.eventType, s.eventKind);
+  if (anim == AnimId::None) return EventDecision::Ignored;
+  if (eq(s.eventId, mock ? mockId_ : lastId_)) return EventDecision::Ignored;
+  if (queued_ && eq(s.eventId, queuedId_)) return EventDecision::Ignored;
+  update(nowMs);
+  if (active()) {   // busy: queue (one slot, latest wins)
+    queued_ = true;
+    copyId(queuedId_, sizeof queuedId_, s.eventId);
+    queuedAnim_ = anim;
+    queuedMock_ = mock;
+    return EventDecision::Queued;
+  }
+  startEvent(s.eventId, anim, mock, nowMs);
+  return EventDecision::Started;
+}
+
+void EventPlayer::playDirect(AnimId id, uint32_t nowMs) {
+  if (!animFor(id)) return;
+  queued_ = false;
+  start(id, nowMs);
+}
+
+void EventPlayer::update(uint32_t nowMs) {
+  if (!active()) return;
+  const Anim *a = animFor(anim_);
+  if ((uint32_t)(nowMs - startMs_) < animTotalMs(*a)) return;
+  anim_ = AnimId::None;
+  if (queued_) {
+    queued_ = false;
+    startEvent(queuedId_, queuedAnim_, queuedMock_, nowMs);
+  }
+}
+
+AnimPos EventPlayer::position(uint32_t nowMs) const {
+  AnimPos p;
+  const Anim *a = animFor(anim_);
+  if (!a) return p;
+  const uint32_t el = (uint32_t)(nowMs - startMs_);
+  if (el >= animTotalMs(*a)) return p;
+  p.active = true;
+  p.anim = anim_;
+  uint32_t t = 0;
+  for (int i = 0; i < a->frameCount; i++) {
+    t += a->frames[i].ms;
+    if (el < t) {
+      p.frame = i;
+      return p;
+    }
+  }
+  p.tail = true;   // past the baked frames: the dynamic tail
+  return p;
+}
