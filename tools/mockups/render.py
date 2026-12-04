@@ -183,15 +183,79 @@ def title_bar(cv, text, color=BLUE):
     ctext(cv, text, 1, WHT, B8)
 
 
-def next_game(day="SUN 12/6", time="4:25 PM", opp_abbr="NE", away=True):
-    """Split header like live (BUF | AT NE), then day (white) and kickoff time (yellow). TV omitted."""
-    cv = Canvas()
+def next_header(cv, opp_abbr="NE", away=True):
+    """Split header like live: BUF | AT NE (or VS NE), both bars at 35%, white B8 text."""
     cv.rect(0, 0, 31, 9, dim(BLUE, HEADER_DIM))
     cv.rect(32, 0, 63, 9, dim(OPP, HEADER_DIM))
     cv.text("BUF", 2, 1, WHT, B8)
     cv.text(("AT " if away else "VS ") + opp_abbr, 34, 1, WHT, B8)
-    ctext(cv, day, 12, WHT, B8)
-    ctext(cv, time, 22, YEL, B8)
+
+
+def group(cv, parts, y_bottom, cx=W // 2):
+    """Draw [(text, font, color, gap_before)] left to right as one group centered on cx.
+    Parts are bottom-aligned on y_bottom (B8 sits on the same baseline as B12 digits)."""
+    widths = [tw(t, f) for t, f, c, g in parts]
+    total = sum(widths) + sum(g for _, _, _, g in parts[1:])
+    if total > W - 2:
+        print(f"WARNING: countdown group is {total}px wide")
+    x = cx - total // 2
+    for (t, f, c, g), w in zip(parts, widths):
+        x += g
+        cv.text(t, x, y_bottom - len(f["0"]) + 1, c, f)
+        x += w
+    return total
+
+
+def countdown_cd1(cv, days, hours, mins):
+    """Option 1: '2D 14:05' (B12 digits, B8 'D'; HH:MM zero-padded so the width never jitters, ticks per
+    minute). Under 24 h the day part is dropped: '14:05'."""
+    if days >= 1:
+        group(cv, [(str(days), B12, YEL, 0), ("D", B8, YEL, 2), (f"{hours:02d}:{mins:02d}", B12, YEL, 3)], 22)
+    else:
+        group(cv, [(f"{hours}:{mins:02d}", B12, YEL, 0)], 22)
+
+
+def countdown_cd2(cv, days, hours, mins, secs):
+    """Option 2: '2 DAYS' (B12 count + B8 label) while >= 1 day; under 24 h B12 H:MM:SS ticking each second."""
+    if days >= 1:
+        group(cv, [(str(days), B12, YEL, 0), ("DAY" if days == 1 else "DAYS", B8, YEL, 3)], 22)
+    else:
+        group(cv, [(f"{hours}:{mins:02d}:{secs:02d}", B12, YEL, 0)], 22)
+
+
+def next_game(opt=2, days=2, hours=14, mins=5, secs=33, line="day", day="SUN 12/6", time="4:25 PM",
+              tv="ON CBS", opp_abbr="NE", away=True):
+    """In-season next game (<= 21 days, not game day): split header, live countdown (y11-22), and a
+    bottom line (y24-31) that rotates ~3 s each: day (white) / kickoff time (yellow) / TV (white)."""
+    cv = Canvas()
+    next_header(cv, opp_abbr, away)
+    if opt == 1:
+        countdown_cd1(cv, days, hours, mins)
+    else:
+        countdown_cd2(cv, days, hours, mins, secs)
+    txt, col = {"day": (day, WHT), "time": (time, YEL), "tv": (tv, WHT)}[line]
+    ctext(cv, txt, 24, col, B8)
+    return cv
+
+
+def offseason(alt=False, hour=7, minute=42, pm=True):
+    """Off-season 'GO BILLS' (top half) + 12-hour local clock (bottom half).
+    Primary: black, GO red / BILLS blue, 2-px red|blue divider, white digits + yellow PM.
+    Alt: red|blue split bar at 35% over the top half with full-white GO BILLS, yellow digits, white PM."""
+    cv = Canvas()
+    if not alt:
+        cx0 = W // 2 - tw("GO BILLS") // 2
+        cv.text("GO", cx0, 3, RED)
+        cv.text("BILLS", cx0 + tw("GO ") + 1, 3, BLUE)
+        cv.rect(0, 13, 31, 14, BLUE)
+        cv.rect(32, 13, 63, 14, RED)
+        dcol, pcol = WHT, YEL
+    else:
+        cv.rect(0, 0, 31, 15, dim(BLUE, HEADER_DIM))
+        cv.rect(32, 0, 63, 15, dim(OPP, HEADER_DIM))
+        ctext(cv, "GO BILLS", 4, WHT, B8)
+        dcol, pcol = YEL, WHT
+    group(cv, [(f"{hour}:{minute:02d}", B12, dcol, 0), ("PM" if pm else "AM", B8, pcol, 3)], 29)
     return cv
 
 
@@ -404,6 +468,12 @@ if __name__ == "__main__":
         ("final_win", final()),
         ("final_loss", final(17, 24, record="9-4", win=False)),
         ("next_game", next_game()),
+        ("next_game_time", next_game(line="time")),
+        ("next_game_tv", next_game(line="tv")),
+        ("next_game_cd2", next_game(opt=2)),
+        ("next_game_cd2_lt24", next_game(opt=2, days=0, hours=14, mins=5, secs=33)),
+        ("next_game_cd2_13d", next_game(opt=2, days=13, day="SUN 12/20")),
+        ("offseason", offseason()),
         ("gameday", gameday()),
         ("wifi_setup", wifi_setup()),
         ("no_wifi", no_wifi()),

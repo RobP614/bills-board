@@ -152,24 +152,53 @@ export interface GameInfo {
   state: "pre" | "in" | "post";
 }
 
+/** Max length so "ON <TV>" fits the 64 px board (B8: "ON " + 7 chars). */
+const TV_MAX = 7;
+
 function shortTv(name: string): string {
   const u = name.trim().toUpperCase().split("/")[0].trim();
   if (!u) return "";
   if (u.includes("PRIME")) return "PRIME";
   if (u.includes("NFL NETWORK") || u === "NFLN") return "NFLN";
-  return u.slice(0, 8);
+  return u.slice(0, TV_MAX);
 }
 
-function tvOf(ev: Json): string {
+const STREAMING_NAME = /PRIME|NETFLIX|PEACOCK|YOUTUBE|APPLE|PARAMOUNT\+|ESPN\+|\+$/i;
+
+interface TvCandidate {
+  name: string;
+  tv: boolean; // a TV network (vs streaming)
+  national: boolean;
+}
+
+/** Collect every broadcast entry on an event, classifying TV vs streaming and national vs local. */
+function tvCandidates(ev: Json): TvCandidate[] {
   const comp = competitionOf(ev);
+  const out: TvCandidate[] = [];
+  const add = (name: string, type: string, market: string) => {
+    if (!name) return;
+    const t = type.trim().toLowerCase();
+    // Entries without a type (scoreboard `broadcasts[].names`) are classified by name.
+    const tv = t ? t === "tv" : !STREAMING_NAME.test(name);
+    out.push({ name, tv, national: market.trim().toLowerCase() === "national" });
+  };
   for (const b of arr(comp.broadcasts)) {
-    const n = str(arr(b?.names)[0]) || str(b?.media?.shortName) || str(b?.shortName) || str(b?.name);
-    if (n) return shortTv(n);
+    const name = str(arr(b?.names)[0]) || str(b?.media?.shortName) || str(b?.shortName) || str(b?.name);
+    add(name, str(b?.type?.shortName), str(b?.market?.type) || str(b?.market));
   }
   for (const g of arr(comp.geoBroadcasts ?? ev?.geoBroadcasts)) {
-    const n = str(g?.media?.shortName);
-    if (n) return shortTv(n);
+    add(str(g?.media?.shortName), str(g?.type?.shortName), str(g?.market?.type) || str(g?.market));
   }
+  return out;
+}
+
+/** Prefer national TV, then any TV, then the first streaming entry; shortened, uppercase, <= 7 chars. */
+function tvOf(ev: Json): string {
+  const c = tvCandidates(ev);
+  const pick =
+    c.find((x) => x.tv && x.national) ?? c.find((x) => x.tv) ?? c[0];
+  if (pick) return shortTv(pick.name);
+  const comp = competitionOf(ev);
   return shortTv(str(ev?.broadcast) || str(comp.broadcast));
 }
 

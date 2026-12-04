@@ -29,5 +29,5 @@ constexpr int8_t PIN_HUB75_LAT = 40;
 constexpr int8_t PIN_HUB75_OE  = 2;
 constexpr int8_t PIN_HUB75_CLK = 41;
 
-// BOOT button: GPIO0 (standard ESP32-S3 strapping pin). Active low. Not used yet.
+// BOOT button: GPIO0 (standard ESP32-S3 strapping pin). Active low. Hold 5 s = erase WiFi (main.cpp).
 constexpr int8_t PIN_BOOT_BUTTON = 0;

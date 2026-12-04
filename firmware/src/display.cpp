@@ -21,10 +21,13 @@ bool displayBegin() {
   HUB75_I2S_CFG cfg(PANEL_W, PANEL_H, 1, pins);
   cfg.clkphase = false;
   cfg.driver = HUB75_I2S_CFG::FM6126A;
+  cfg.double_buff = true;   // draw into the back buffer, flipDMABuffer() to show it
 
   panel = new MatrixPanel_I2S_DMA(cfg);
   if (!panel->begin()) return false;
   setBrightnessCapped(BRIGHTNESS_CAP);
+  panel->clearScreen();
+  panel->flipDMABuffer();
   panel->clearScreen();
   return true;
 }
@@ -38,31 +41,15 @@ void setBrightnessCapped(uint8_t b) { setBrightnessRaw(b > BRIGHTNESS_CAP ? BRIG
 
 uint8_t currentBrightness() { return brightness; }
 
-void clearScreen() {
-  if (panel) panel->clearScreen();
-}
-
-void drawPixel(int x, int y, uint32_t rgb) {
-  if (!panel || x < 0 || y < 0 || x >= PANEL_W || y >= PANEL_H) return;
-  if (ROTATE_180) {
-    x = PANEL_W - 1 - x;
-    y = PANEL_H - 1 - y;
+void displayPresent(const Frame &f) {
+  if (!panel) return;
+  const uint8_t *p = f.rgb;
+  for (int y = 0; y < PANEL_H; y++) {
+    for (int x = 0; x < PANEL_W; x++, p += 3) {
+      const int px = ROTATE_180 ? PANEL_W - 1 - x : x;
+      const int py = ROTATE_180 ? PANEL_H - 1 - y : y;
+      panel->drawPixelRGB888(px, py, p[0], p[1], p[2]);
+    }
   }
-  panel->drawPixelRGB888(x, y, rgbR(rgb), rgbG(rgb), rgbB(rgb));
-}
-
-void fillRect(int x, int y, int w, int h, uint32_t rgb) {
-  for (int yy = y; yy < y + h; yy++)
-    for (int xx = x; xx < x + w; xx++) drawPixel(xx, yy, rgb);
-}
-
-void drawRectOutline(int x, int y, int w, int h, uint32_t rgb) {
-  for (int xx = x; xx < x + w; xx++) {
-    drawPixel(xx, y, rgb);
-    drawPixel(xx, y + h - 1, rgb);
-  }
-  for (int yy = y; yy < y + h; yy++) {
-    drawPixel(x, yy, rgb);
-    drawPixel(x + w - 1, yy, rgb);
-  }
+  panel->flipDMABuffer();
 }

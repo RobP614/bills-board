@@ -1,0 +1,73 @@
+#pragma once
+// Screens ported exactly from tools/mockups/render.py (pixel-exact; see test/test_native).
+// Portable C++: no Arduino headers.
+#include "../model/bills_state.h"
+#include "frame.h"
+
+constexpr double HEADER_DIM = 0.35;   // render.py HEADER_DIM: header bar scale, text stays full brightness
+constexpr double WIN_OPP_DIM = 0.30;  // opponent header after a Bills win (render.py OPP_WIN is ~OPP * 0.3)
+
+// --- Low-level pieces, 1:1 with render.py (explicit parameters) -----------------------------------
+void drawBall(Frame &f, int x, int y);
+void drawHeader(Frame &f, const char *oppAbbr, int toB, int toO, uint32_t oppBg);
+void drawScores(Frame &f, int bills, int opp, Poss poss, uint32_t colorB = 0xEBEBEB,
+                uint32_t colorO = 0xEBEBEB);
+void drawTitleBar(Frame &f, const char *text, uint32_t color);
+// render.py next_header(): split header "BUF" | "AT NE" / "VS NE" at 35%.
+void drawNextHeader(Frame &f, const char *oppAbbr, bool away, uint32_t oppBg);
+
+// render.py group(): parts drawn left to right as one group centered on cx, bottom-aligned on yBottom.
+struct TextPart {
+  const char *text;
+  const Font *font;
+  uint32_t color;
+  int gapBefore;
+};
+int drawGroup(Frame &f, const TextPart *parts, int n, int yBottom, int cx = FRAME_W / 2);
+
+// --- Screens ---------------------------------------------------------------------------------------
+// Live. downLine=false: quarter + clock; true: down line (falls back to the clock if dd is empty).
+// Red-zone rails are drawn statically when s.redzone (blink is Phase 4).
+void screenLive(Frame &f, const BillsState &s, bool downLine);
+void screenHalftime(Frame &f, const BillsState &s);
+void screenFinal(Frame &f, const BillsState &s);   // W/L chosen from the scores
+void screenWifiSetup(Frame &f);
+void screenNoWifi(Frame &f);
+void screenSplash(Frame &f);                        // before the first good poll
+
+// Next game (countdown option 2): "N DAYS" while >= 1 day, else B12 H:MM:SS; the bottom line is one of
+// day (white) / kickoff time (yellow) / "ON <tv>" (white).
+enum class NextLine : uint8_t { Day, Time, Tv };
+void screenNextGame(Frame &f, const BillsState &s, int days, int hours, int mins, int secs, NextLine line);
+// Game day: red title bar, B12 H:MM:SS countdown (hours not wrapped), "AT NE"/"VS NE".
+void screenGameDay(Frame &f, const BillsState &s, int64_t remainingSecs);
+// Off-season clock: "GO BILLS" over a red/blue divider and the local 12-hour time (hour24 0..23).
+void screenOffseason(Frame &f, int hour24, int minute);
+// Fallback when no clock is known at all: header + day + time (no countdown possible).
+void screenNextGameStatic(Frame &f, const BillsState &s);
+
+// --- Screen selection (main-loop logic, portable so it can be tested) -------------------------------
+enum class ScreenKind : uint8_t {
+  Splash, Live, LiveDown, Halftime, FinalWin, FinalLoss,
+  NextGame, GameDay, Offseason, NextGameStatic, WifiSetup, NoWifi
+};
+const char *screenName(ScreenKind k);
+
+struct SelectInput {
+  bool portalOpen = false;
+  bool offlineLong = false;
+  bool downPhase = false;    // the 2 s "down line" half of the 4 s / 2 s live alternation
+  int64_t now = 0;           // epoch seconds from the board clock; 0 = unknown (falls back to state.ts)
+  uint32_t phaseMs = 0;      // monotonic ms, drives the rotations
+  int64_t postSince = 0;     // epoch when the board first saw state "post" (0 = unknown: show the final)
+};
+
+// Priority: portal open -> WifiSetup; offline > 2 min -> NoWifi; no data -> Splash; then by state.
+// pre/none: game day -> GameDay; kickoff within 21 days -> NextGame (20 s) / Offseason (10 s) rotation;
+// otherwise Offseason. post: final until 06:00 Eastern the next day, then the pre/none rules.
+ScreenKind chooseScreen(const BillsState &s, const SelectInput &in);
+void renderScreen(Frame &f, ScreenKind k, const BillsState &s, const SelectInput &in);
+
+// Helpers exposed for tests.
+int64_t effectiveNow(const BillsState &s, const SelectInput &in);   // in.now, else s.ts
+NextLine nextLineAt(const BillsState &s, uint32_t phaseMs);          // skips an empty tv step

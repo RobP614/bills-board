@@ -96,6 +96,66 @@ describe("real ESPN captures", () => {
     const out = buildBills({ scoreboard: { events: [] }, team }, 0);
     expect(out.next?.tv).toBe("PRIME");
   });
+
+  describe("TV network preferred over streaming", () => {
+    const withBroadcasts = (b: unknown[], geo?: unknown[]) => {
+      const team = structuredClone(espnTeam) as Json;
+      const comp = team.team.nextEvent[0].competitions[0];
+      comp.broadcasts = b;
+      if (geo) comp.geoBroadcasts = geo;
+      return buildBills({ scoreboard: { events: [] }, team }, 0).next?.tv;
+    };
+    const bc = (name: string, type: string, market: string) => ({
+      media: { shortName: name },
+      type: { shortName: type },
+      market: { type: market },
+    });
+
+    it("picks a local TV broadcast over a national Prime Video stream", () => {
+      expect(withBroadcasts([bc("Prime Video", "Streaming", "National"), bc("WGRZ", "TV", "Local")])).toBe("WGRZ");
+    });
+
+    it("prefers a national TV entry over local TV and streaming", () => {
+      expect(
+        withBroadcasts([bc("WIVB", "TV", "Local"), bc("Netflix", "Streaming", "National"), bc("NBC", "TV", "National")]),
+      ).toBe("NBC");
+    });
+
+    it("uses geoBroadcasts type TV over a streaming scoreboard name", () => {
+      expect(
+        withBroadcasts(
+          [{ market: "national", names: ["Prime Video"] }],
+          [
+            { type: { shortName: "Streaming" }, market: { type: "National" }, media: { shortName: "Prime Video" } },
+            { type: { shortName: "TV" }, market: { type: "Local" }, media: { shortName: "WKBW" } },
+          ],
+        ),
+      ).toBe("WKBW");
+    });
+
+    it("streaming-only game gives PRIME / NETFLIX / ESPN+", () => {
+      expect(withBroadcasts([bc("Prime Video", "Streaming", "National")])).toBe("PRIME");
+      expect(withBroadcasts([bc("Netflix", "Streaming", "National")])).toBe("NETFLIX");
+      expect(withBroadcasts([bc("ESPN+", "Streaming", "National")])).toBe("ESPN+");
+    });
+
+    it("truncates to 7 chars and uppercases", () => {
+      expect(withBroadcasts([bc("Longchannelname", "TV", "National")])).toBe("LONGCHA");
+    });
+
+    it("is null-safe on odd broadcast entries", () => {
+      expect(withBroadcasts([null, 1, {}, { media: null }])).toBe("");
+    });
+
+    it("real fixtures still give CBS (scoreboard, team nextEvent, schedule)", () => {
+      const sb = structuredClone(espnScoreboard) as Json;
+      const cbs = sb.events.find((e: Json) => JSON.stringify(e).includes('"CBS"'));
+      expect(cbs).toBeTruthy();
+      expect(withBroadcasts((espnTeam as Json).team.nextEvent[0].competitions[0].broadcasts)).toBe("CBS");
+      const out = buildBills({ scoreboard: { events: [] }, team: espnTeam }, 0);
+      expect(out.next?.tv).toBe("CBS");
+    });
+  });
 });
 
 describe("robustness", () => {
