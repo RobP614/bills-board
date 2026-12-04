@@ -70,31 +70,46 @@ if a cached body exists. Endpoint `/bills?mock=<fixture>` returns a fixture (dev
 Public repo assets keep this tokenless. The board's channel is set at build time (dev unit = beta).
 
 ## 5. Screens (match `assets/mockups/raw/*` exactly)
-Fonts are in `tools/mockups/fonts.py`: **F3** 3×5 (1 px spacing, boxy digits), **F5** 5×7 headline.
-Scores = F3 at 2× (6×10). `render.py` has exact coordinates for every screen — port it.
+**Bold style (owner decision, tested on the real panel):** nothing is a single pixel. Every lit stroke or
+shape is >= 2 px wide (2x2 dots, 2-px lines and rails); single-pixel *dark* gaps inside glyphs are fine.
+`tools/mockups/check_bold.py` enforces this on every raw PNG and GIF frame.
+Fonts are in `tools/mockups/font_big.py`: **B8** 5x8 text (I is 4 wide, M/W 7, N/Q/T/Y 6, 1 px spacing,
+~10 chars max per line) and **B12** 7x12 for scores/countdown. Headlines may use B8 at 2x (10x16) or F5
+(`fonts.py`) at 2x. F3 and unscaled F5 are retired. No `&` glyph: write **AND** ("2ND AND 7").
+`render.py` has exact coordinates for every screen and animation; port it. Quarter shows as 1ST/2ND/3RD/4TH/OT.
 
 | Screen | When | File |
 |---|---|---|
-| Live | state `in` | live.png |
-| Red zone | `in` + redzone: side rails + "RED ZONE" bar alternating with clock line (0.7 s / 1.3 s) | redzone.gif |
-| Halftime | q = HALF | halftime.png |
-| Final win / loss | `post` until 6 AM next day | final_win.png / final_loss.png |
-| Next game | `none`, or `pre` before game day | next_game.png |
-| Game day countdown | `pre` and game day (from 8 AM) | gameday.png |
-| WiFi setup | no saved WiFi / portal open | wifi_setup.png |
-| No internet | offline > 2 min (keep last screen until then) | no_wifi.png |
+| Live | state `in`; status line alternates clock (~4 s) / down line (~2 s) | live.png (clock) / live_down.png (down) |
+| Red zone | `in` + redzone: 2-px red rails x0-1 / x62-63 over the score band; bottom alternates "RED ZONE" (white on red bar y23-31, 0.7 s) with the down line "1ST AND 10" (1.3 s) | redzone.gif |
+| Halftime | q = HALF: header + scores, "HALFTIME" yellow on the status line (no clock) | halftime.png |
+| Final win / loss | `post` until 6 AM next day: header (timeouts dark), scores (loser's score gray), status "W 10-3" green / "L 9-4" gray (record). "FINAL" is implied by W/L (no room to alternate in a still) | final_win.png / final_loss.png |
+| Next game | `none`, or `pre` before game day: split header "BUF" / "AT NE" (or "VS NE"), "SUN 12/6" white y12, "4:25 PM" yellow y22. TV network dropped (no room) | next_game.png |
+| Game day countdown | `pre` and game day (from 8 AM): red title bar "GAME DAY", countdown B12 yellow (y11), "AT NE"/"VS NE" white y24 | gameday.png |
+| WiFi setup | no saved WiFi / portal open: blue bar "JOIN WIFI", then SSID in yellow on two lines "BILLS-" / "BOARD" (one line is 63 px: no margin) | wifi_setup.png |
+| No internet | offline > 2 min (keep last screen until then): "NO" / "INTERNET" amber, "RETRYING" gray | no_wifi.png |
 
-Live layout: header bars y0–6 (BUF blue left, opponent color right), football icon on possessing team,
-scores y8–17, timeout dots y19, quarter+clock y21, down&distance + spot y27.
+**Opponent text:** the relay sends `opp.abbr` ("NE"). `next.opp` is a long string ("AT PATRIOTS"); the
+firmware builds "AT <ABBR>" / "VS <ABBR>" from `next` (AT/VS) + `opp.abbr` when the name will not fit.
 
-**Animations** (play once, then return to the current screen): `touchdown.gif` (~4 s), `field_goal.gif`,
-`takeaway.gif`, `bills_win.gif` (ends on final). Frame timings are in `render.py`.
+**Live layout (64x32):** header bars y0-9, left BUF (blue) and right opponent color, both drawn at 35% of the
+team color (see section 6) with full-brightness white B8 abbreviations; timeouts as 2x2 blocks (yellow =
+left, dark = used) at x23/26/29 (BUF) and x55/58/61 (opp), y4. Scores B12 y11-22 centered at x16 / x48.
+Football (6x4, brown with white lace) beside the possessing team's score at x2 (BUF) or x56 (opp), y15.
+Status line B8 y24-31: quarter (yellow, left) + clock (white, right) for ~4 s, then down line
+("2ND AND 7", amber, centered) for ~2 s. The spot (e.g. "NE 34") is no longer shown on the live screen.
+
+**Animations** (play once, then return to the current screen; frame lists and timings in `render.py`):
+`touchdown.gif` (~4 s: stripes, TOUCH/DOWN! flashing blue/red, +6, ends on live with new score),
+`field_goal.gif` (2-px goalposts, ball, GOOD!, +3), `takeaway.gif` (TURNOVER flash, then "PICKED OFF" or
+"FUMBLE" + "BILLS BALL"), `bills_win.gif` (2-px fireworks, BILLS WIN!, ends on final_win). Confetti is 2x2.
 
 ## 6. Colors (LED-tuned; deep brand colors look muddy on HUB75)
 BLUE 0,72,235 · RED 235,20,45 · WHITE 235,235,235 · YELLOW 255,205,0 · AMBER 255,130,0 ·
 GRAY 150,150,150 · DGRAY 45,45,45 · GREEN 0,200,60 · BROWN (football) 190,85,15.
 Opponent header: ESPN `alternateColor` if `color` is too dark (luma < ~60), brightened; text white/black by contrast.
-Relay sends final hex; firmware just draws it.
+Relay sends final hex (contract unchanged); **header bars are drawn at 35% of that color** (firmware scales
+each channel by 0.35; abbreviations stay full-brightness white), which keeps the white text readable.
 
 ## 7. Firmware behavior
 - **Library:** ESP32-HUB75-MatrixPanel-DMA (supports ESP32-S3; double-buffer for flicker-free animation).

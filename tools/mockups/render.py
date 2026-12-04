@@ -1,18 +1,24 @@
-"""Render pixel-exact 64x32 mockups of the Bills scoreboard.
+"""Render pixel-exact 64x32 mockups of the Bills scoreboard ("bold" style).
 Outputs (in ./out):
-  raw/<name>.png      true 64x32 frames (1 px = 1 LED)
+  raw/<name>.png|gif  true 64x32 frames (1 px = 1 LED)
   led/<name>.png|gif  10x LED-dot previews for viewing
+  sheet.png           labeled comparison sheet
+
+Style rule (owner, on the real panel): NOTHING single pixel. Every lit stroke/shape is >= 2 px
+wide; text is B8 (5x8) / B12 (7x12) from font_big.py, headlines may be B8 or F5 at scale 2.
+Run check_bold.py after rendering.
 """
 import os, random, math
 from PIL import Image, ImageDraw
-from fonts import F3, F5
+from fonts import F5          # only used at scale 2 (2-px strokes)
+from font_big import B8, B12
 
 W, H = 64, 32
 OUT = os.path.join(os.path.dirname(__file__), "out")
 os.makedirs(f"{OUT}/raw", exist_ok=True)
 os.makedirs(f"{OUT}/led", exist_ok=True)
 
-# LED-tuned colors (deep brand colors look muddy on HUB75 panels)
+# LED-tuned colors (SPEC section 6)
 BLK = (0, 0, 0)
 BLUE = (0, 72, 235)
 DBLUE = (0, 28, 110)
@@ -25,8 +31,14 @@ GRY = (150, 150, 150)
 DGRY = (45, 45, 45)
 GRN = (0, 200, 60)
 BRN = (190, 85, 15)
-OPP = (200, 16, 46)      # opponent header (NE alternate color, from ESPN feed)
-OPP_TXT = WHT
+OPP = (200, 16, 46)          # opponent header (NE alternate color, from ESPN feed)
+OPP_WIN = (60, 6, 15)        # opponent header after a Bills win (very dark)
+
+HEADER_DIM = 0.35            # header bar background scale; team text stays full brightness
+
+
+def dim(c, f):
+    return tuple(int(round(v * f)) for v in c)
 
 
 class Canvas:
@@ -43,15 +55,19 @@ class Canvas:
             for x in range(x0, x1 + 1):
                 self.set(x, y, c)
 
-    def text(self, s, x, y, c, font=F3, scale=1, spacing=1):
+    def dot(self, x, y, c, n=2):
+        """n x n block, drawn only if it fits entirely on the canvas (no clipped 1-px slivers)."""
+        if 0 <= x and 0 <= y and x + n <= W and y + n <= H:
+            self.rect(x, y, x + n - 1, y + n - 1, c)
+
+    def text(self, s, x, y, c, font=B8, scale=1, spacing=1):
         for ch in s.upper():
-            g = font.get(ch, font[' '])
+            g = font[ch]               # KeyError = glyph missing (e.g. '&'): fix the text, not the font
             for gy, row in enumerate(g):
                 for gx, b in enumerate(row):
                     if b == '#':
-                        for sy in range(scale):
-                            for sx in range(scale):
-                                self.set(x + gx * scale + sx, y + gy * scale + sy, c)
+                        self.rect(x + gx * scale, y + gy * scale,
+                                  x + gx * scale + scale - 1, y + gy * scale + scale - 1, c)
             x += (len(g[0]) + spacing) * scale
         return x
 
@@ -62,132 +78,144 @@ class Canvas:
         return c
 
 
-def tw(s, font=F3, scale=1, spacing=1):
-    w = sum((len(font.get(ch, font[' '])[0]) + spacing) for ch in s.upper())
+def tw(s, font=B8, scale=1, spacing=1):
+    w = sum(len(font[ch][0]) + spacing for ch in s.upper())
     return (w - spacing) * scale
 
 
-def ctext(cv, s, y, c, font=F3, scale=1, cx=W // 2):
-    cv.text(s, cx - tw(s, font, scale) // 2, y, c, font, scale)
+def ctext(cv, s, y, c, font=B8, scale=1, cx=W // 2):
+    w = tw(s, font, scale)
+    if w > W - 2:
+        print(f"WARNING: '{s}' is {w}px wide")
+    cv.text(s, cx - w // 2, y, c, font, scale)
 
 
-def rtext(cv, s, x_right, y, c, font=F3, scale=1):
+def rtext(cv, s, x_right, y, c, font=B8, scale=1):
     cv.text(s, x_right - tw(s, font, scale) + 1, y, c, font, scale)
 
 
-def football(cv, x, y):
-    """5x3 football with white laces."""
-    for dx in range(1, 4):
-        cv.set(x + dx, y, BRN); cv.set(x + dx, y + 2, BRN)
-    cv.set(x, y + 1, BRN); cv.set(x + 4, y + 1, BRN)
-    for dx in range(1, 4):
-        cv.set(x + dx, y + 1, WHT)
+# ------------------------------------------------------------ live pieces
+def ordinal(q):
+    if isinstance(q, str):
+        return q
+    return {1: "1ST", 2: "2ND", 3: "3RD", 4: "4TH"}.get(q, "OT")
 
 
-# ---------------------------------------------------------------- screens
-def live(bills=21, opp=17, opp_abbr="NE", q="Q3", clock="8:42",
-         dd="2ND & 7", spot="NE 34", poss="BUF", to_b=2, to_o=3,
-         redzone=False, blink_on=True):
-    cv = Canvas()
-    # header bars
-    cv.rect(0, 0, 31, 6, BLUE)
-    cv.rect(32, 0, 63, 6, OPP)
-    cv.text("BUF", 2, 1, WHT)
-    cv.text(opp_abbr, 34, 1, OPP_TXT)
+def ball(cv, x, y):
+    """6x4 football, no single pixels: brown body, 2x1 white lace."""
+    rows = [".BBBB.", "BBWWBB", "BBBBBB", ".BBBB."]
+    for dy, row in enumerate(rows):
+        for dx, ch in enumerate(row):
+            if ch != ".":
+                cv.set(x + dx, y + dy, BRN if ch == "B" else WHT)
+
+
+def header(cv, opp_abbr, to_b, to_o, opp_bg=OPP):
+    cv.rect(0, 0, 31, 9, dim(BLUE, HEADER_DIM))
+    cv.rect(32, 0, 63, 9, dim(opp_bg, HEADER_DIM))
+    cv.text("BUF", 2, 1, WHT, B8)
+    cv.text(opp_abbr, 34, 1, WHT, B8)
+    for i in range(3):   # timeouts: yellow = left, dark = used
+        cv.dot(23 + i * 3, 4, YEL if i < to_b else DBLUE)
+        cv.dot(55 + i * 3, 4, YEL if i < to_o else DRED)
+
+
+def scores(cv, bills, opp, poss, c_b=WHT, c_o=WHT):
+    ctext(cv, str(bills), 11, c_b, B12, 1, 16)
+    ctext(cv, str(opp), 11, c_o, B12, 1, 48)
     if poss == "BUF":
-        football(cv, 25, 2)
+        ball(cv, 2, 15)   # x2-7: clears the 2-px red-zone rail at x0-1
     elif poss:
-        football(cv, 57, 2)
-    # big scores (3x5 font doubled -> 6x10)
-    for val, cx, col in ((bills, 16, WHT), (opp, 48, WHT)):
-        s = str(val)
-        ctext(cv, s, 8, col, F3, 2, cx)
-    # timeouts remaining as dots
-    for i in range(3):
-        cv.set(12 + i * 4, 19, YEL if i < to_b else DGRY)
-        cv.set(44 + i * 4, 19, YEL if i < to_o else DGRY)
-    # center divider
-    for y in range(8, 18):
-        cv.set(31, y, DGRY); cv.set(32, y, DGRY)
-    # status lines
-    cv.text(q, 1, 21, YEL)
-    rtext(cv, clock, 62, 21, WHT)
-    cv.text(dd, 1, 27, AMB)
-    rtext(cv, spot, 62, 27, WHT)
-    if redzone:
-        for y in range(7, 20):
-            cv.set(0, y, RED); cv.set(63, y, RED)
-    if redzone and blink_on:
-        for y in range(7, 20):
-            cv.set(0, y, RED); cv.set(63, y, RED)
-        cv.rect(0, 20, 63, 25, RED)
-        ctext(cv, "RED ZONE", 21, WHT, cx=32)
+        ball(cv, 56, 15)
+
+
+def live(bills=21, opp=17, opp_abbr="NE", line="clock", q="3RD", clock="8:42", dd="2ND AND 7",
+         poss="BUF", to_b=2, to_o=3, redzone=False):
+    cv = Canvas()
+    header(cv, opp_abbr, to_b, to_o)
+    scores(cv, bills, opp, poss)
+    if line == "clock":
+        cv.text(ordinal(q), 1, 24, YEL, B8)
+        rtext(cv, clock, 62, 24, WHT, B8)
+    else:
+        ctext(cv, dd, 24, AMB, B8)
+    if redzone:  # 2-px rails over the score band
+        cv.rect(0, 11, 1, 22, RED)
+        cv.rect(62, 11, 63, 22, RED)
     return cv
 
 
-def next_game(day="SUN 12/6", time="4:25 PM", where="AT PATRIOTS", tv="CBS"):
-    cv = Canvas()
-    # red/blue striped title bar
-    cv.rect(0, 0, 63, 6, BLUE)
-    for x in range(0, 64):
-        cv.set(x, 7, RED)
-    ctext(cv, "NEXT GAME", 1, WHT)
-    ctext(cv, day, 10, WHT, F5)
-    ctext(cv, time, 19, YEL, F5)
-    ctext(cv, where + " " + tv, 27, GRY)
+def live_down():
+    return live(line="dd", dd="2ND AND 7")
+
+
+def redzone_frame(show_label):
+    cv = live(line="dd", dd="1ST AND 10", redzone=True)
+    if show_label:
+        cv.rect(0, 23, 63, 31, RED)
+        ctext(cv, "RED ZONE", 24, WHT, B8)
     return cv
 
 
-def gameday(countdown="2:14:05", opp_name="AT PATRIOTS"):
+def redzone_blink():
+    return [(redzone_frame(True), 700), (redzone_frame(False), 1300)]
+
+
+def halftime(bills=14, opp=10, opp_abbr="NE"):
     cv = Canvas()
-    cv.rect(0, 0, 63, 8, RED)
-    ctext(cv, "GAME DAY!", 1, WHT, F5)
-    ctext(cv, "KICKOFF IN", 11, GRY)
-    ctext(cv, countdown, 17, YEL, F5)
-    ctext(cv, opp_name, 26, WHT)
+    header(cv, opp_abbr, 3, 3)
+    scores(cv, bills, opp, None)
+    ctext(cv, "HALFTIME", 24, YEL, B8)
     return cv
 
 
 def final(bills=31, opp=17, opp_abbr="NE", record="10-3", win=True):
     cv = Canvas()
-    cv.rect(0, 0, 31, 6, BLUE)
-    cv.rect(32, 0, 63, 6, OPP if not win else DRED)
-    cv.text("BUF", 2, 1, WHT)
-    cv.text(opp_abbr, 34, 1, WHT if not win else GRY)
-    ctext(cv, str(bills), 9, WHT if win else GRY, F3, 2, 16)
-    ctext(cv, str(opp), 9, GRY if win else WHT, F3, 2, 48)
-    for y in range(9, 19):
-        cv.set(31, y, DGRY); cv.set(32, y, DGRY)
-    ctext(cv, "FINAL", 21, YEL)
-    ctext(cv, ("W " if win else "L ") + record, 27, GRN if win else GRY)
+    header(cv, opp_abbr, 0, 0, opp_bg=OPP if not win else OPP_WIN)
+    scores(cv, bills, opp, None, WHT if win else GRY, GRY if win else WHT)
+    ctext(cv, ("W " if win else "L ") + record, 24, GRN if win else GRY, B8)
     return cv
 
 
-def halftime(bills=14, opp=10, opp_abbr="NE"):
-    cv = live(bills, opp, opp_abbr, q="HALF", clock="", dd="", spot="", poss=None)
-    cv.rect(0, 21, 63, 31, BLK)
-    ctext(cv, "HALFTIME", 24, YEL)
+# --------------------------------------------------------- info screens
+def title_bar(cv, text, color=BLUE):
+    cv.rect(0, 0, 63, 9, dim(color, HEADER_DIM))
+    ctext(cv, text, 1, WHT, B8)
+
+
+def next_game(day="SUN 12/6", time="4:25 PM", opp_abbr="NE", away=True):
+    """Split header like live (BUF | AT NE), then day (white) and kickoff time (yellow). TV omitted."""
+    cv = Canvas()
+    cv.rect(0, 0, 31, 9, dim(BLUE, HEADER_DIM))
+    cv.rect(32, 0, 63, 9, dim(OPP, HEADER_DIM))
+    cv.text("BUF", 2, 1, WHT, B8)
+    cv.text(("AT " if away else "VS ") + opp_abbr, 34, 1, WHT, B8)
+    ctext(cv, day, 12, WHT, B8)
+    ctext(cv, time, 22, YEL, B8)
+    return cv
+
+
+def gameday(countdown="2:14:05", opp_abbr="NE", away=True):
+    cv = Canvas()
+    title_bar(cv, "GAME DAY", RED)
+    ctext(cv, countdown, 11, YEL, B12)
+    ctext(cv, ("AT " if away else "VS ") + opp_abbr, 24, WHT, B8)
     return cv
 
 
 def wifi_setup():
     cv = Canvas()
-    cv.rect(0, 0, 63, 6, BLUE)
-    ctext(cv, "WIFI SETUP", 1, WHT)
-    ctext(cv, "ON PHONE JOIN", 9, GRY)
-    ctext(cv, "BILLS-BOARD", 15, YEL)
-    ctext(cv, "SETUP PAGE", 21, GRY)
-    ctext(cv, "OPENS BY ITSELF", 27, GRY)
+    title_bar(cv, "JOIN WIFI")
+    ctext(cv, "BILLS-", 12, YEL, B8)      # SSID is BILLS-BOARD (63 px on one line: no margin) -> two lines
+    ctext(cv, "BOARD", 22, YEL, B8)
     return cv
 
 
 def no_wifi():
     cv = Canvas()
-    ctext(cv, "NO INTERNET", 4, AMB)
-    ctext(cv, "RECONNECTING", 12, GRY)
-    for i in range(3):
-        cv.rect(26 + i * 5, 20, 27 + i * 5, 21, BLUE if i < 2 else DGRY)
-    ctext(cv, "HOLD BTN = RESET", 26, DGRY)
+    ctext(cv, "NO", 2, AMB, B8)
+    ctext(cv, "INTERNET", 12, AMB, B8)
+    ctext(cv, "RETRYING", 22, GRY, B8)
     return cv
 
 
@@ -201,87 +229,105 @@ def stripes(phase, w=4):
     return cv
 
 
-def confetti(cv, n, seed):
+def confetti(cv, n, seed, tries=800, gap=4):
+    """2x2 confetti. Call AFTER drawing text; blocks keep a `gap`-px clearance from anything already lit
+    (4 keeps them out of glyph counters so they never read as part of a letter)."""
     rnd = random.Random(seed)
-    for _ in range(n):
-        cv.set(rnd.randrange(W), rnd.randrange(H), rnd.choice([RED, BLUE, WHT, YEL]))
+    placed = 0
+    for _ in range(tries):
+        if placed >= n:
+            break
+        x, y = rnd.randrange(0, W - 1), rnd.randrange(0, H - 1)
+        col = rnd.choice([RED, BLUE, WHT, YEL])
+        free = all(cv.px[xx, yy] == BLK
+                   for yy in range(max(0, y - gap), min(H, y + 2 + gap))
+                   for xx in range(max(0, x - gap), min(W, x + 2 + gap)))
+        if free:
+            cv.dot(x, y, col)
+            placed += 1
 
 
-def touchdown(score_from=(21, 17), score_to=(28, 17)):
+def touchdown(score_to=(28, 17)):
     frames = []
     for i in range(10):                       # barber-pole sweep
         frames.append((stripes(i * 2), 70))
     for i in range(14):                       # TOUCH / DOWN! flashing
         cv = Canvas()
-        confetti(cv, 14, i)
         a, b = (RED, BLUE) if (i // 2) % 2 == 0 else (BLUE, RED)
-        cv.text("TOUCH", 2, 1, a, F5, 2)
-        cv.text("DOWN!", 3, 17, b, F5, 2)
+        ctext(cv, "TOUCH", 1, a, F5, 2)
+        ctext(cv, "DOWN!", 17, b, F5, 2)
+        confetti(cv, 10, i)
         frames.append((cv, 110))
     for i in range(6):                        # +6 BUF
         cv = Canvas()
-        ctext(cv, "BILLS", 2, BLUE if i % 2 else RED, F5)
-        ctext(cv, "+6", 12, YEL, F5, 2)
+        ctext(cv, "+6", 4, YEL if i % 2 else WHT, B12, 2)
+        confetti(cv, 10, 50 + i)
         frames.append((cv, 150))
-    frames.append((live(*score_to, q="Q3", clock="8:42", dd="1ST & 10", spot="BUF 35",
-                        poss="NE"), 1500))
+    frames.append((live(*score_to, q=3, clock="8:42", poss="NE"), 1500))
     return frames
 
 
 def field_goal():
     frames = []
-    def posts(cv):
+
+    def posts(cv, up=YEL):
         cv.rect(31, 21, 32, 31, YEL)        # stanchion
         cv.rect(20, 20, 43, 21, YEL)        # crossbar
-        cv.rect(20, 3, 21, 19, YEL)         # uprights
-        cv.rect(42, 3, 43, 19, YEL)
-    path = [(32, 31), (32, 27), (32, 23), (32, 19), (32, 15), (31, 11), (31, 8), (31, 5), (31, 3), (31, 1)]
-    for i, (bx, by) in enumerate(path):
-        cv = Canvas(); posts(cv)
-        size = 2 if i < 4 else 1
-        cv.rect(bx - size // 2 - 1, by, bx + size // 2, by + size - 1 if size > 1 else by, BRN)
-        frames.append((cv, 80))
-    for i in range(6):
-        cv = Canvas(); posts(cv)
-        if i % 2 == 0:
-            cv.rect(20, 3, 21, 19, WHT); cv.rect(42, 3, 43, 19, WHT)
-        frames.append((cv, 90))
-    for i in range(8):
+        cv.rect(20, 3, 21, 19, up)          # uprights
+        cv.rect(42, 3, 43, 19, up)
+
+    # ball flies up the middle; tops chosen so it never cuts the 2-row crossbar into 1-px slivers
+    path = [(28, 4), (24, 4), (20, 4), (16, 4), (12, 2), (8, 2), (4, 2), (1, 2)]
+    for by, bh in path:
         cv = Canvas()
+        posts(cv)
+        cv.rect(31, by, 32, by + bh - 1, BRN)
+        frames.append((cv, 90))
+    for i in range(6):                      # uprights flash
+        cv = Canvas()
+        posts(cv, WHT if i % 2 == 0 else YEL)
+        frames.append((cv, 90))
+    for i in range(6):                      # GOOD!
+        cv = Canvas()
+        ctext(cv, "GOOD!", 8, YEL if i % 2 else WHT, F5, 2)
         confetti(cv, 8, 100 + i)
-        ctext(cv, "IT'S GOOD!", 6, YEL if i % 2 else WHT, F5)
-        ctext(cv, "+3", 16, BLUE if i % 2 else RED, F5, 2)
+        frames.append((cv, 140))
+    for i in range(4):                      # +3
+        cv = Canvas()
+        ctext(cv, "+3", 4, BLUE if i % 2 else RED, B12, 2)
+        confetti(cv, 8, 120 + i)
         frames.append((cv, 140))
     return frames
 
 
-def takeaway(kind="INTERCEPTED"):
+def takeaway(kind="PICKED OFF"):
+    """kind: 'PICKED OFF' (interception) or 'FUMBLE'."""
     frames = []
     for i in range(8):
         cv = Canvas(RED if i % 2 == 0 else BLUE)
-        ctext(cv, "TURNOVER!", 7, WHT, F5)
+        ctext(cv, "TURNOVER", 12, WHT, B8)
         frames.append((cv, 120))
     for i in range(10):
         cv = Canvas()
-        cv.rect(0, 0, 63, 12, BLUE)
-        ctext(cv, "TURNOVER!", 3, WHT, F5)
-        ctext(cv, kind, 16, YEL)
-        ctext(cv, "BILLS BALL!", 24, RED if i % 2 else WHT)
+        title_bar(cv, "TURNOVER")
+        ctext(cv, kind, 12, YEL, B8)
+        ctext(cv, "BILLS BALL", 22, RED if i % 2 else WHT, B8)
         frames.append((cv, 150))
     return frames
 
 
 def firework(cv, cx, cy, r, col):
-    for k in range(10):
-        ang = k * math.pi * 2 / 10
-        cv.set(int(round(cx + math.cos(ang) * r)), int(round(cy + math.sin(ang) * r * 0.8)), col)
-        if r > 2:
-            cv.set(int(round(cx + math.cos(ang) * (r - 2))), int(round(cy + math.sin(ang) * (r - 2) * 0.8)), WHT)
+    for k in range(8):
+        ang = k * math.pi * 2 / 8
+        cv.dot(int(round(cx + math.cos(ang) * r)), int(round(cy + math.sin(ang) * r * 0.8)), col)
+        if r > 3:
+            cv.dot(int(round(cx + math.cos(ang) * (r - 3))),
+                   int(round(cy + math.sin(ang) * (r - 3) * 0.8)), WHT)
 
 
 def bills_win():
     frames = []
-    bursts = [(12, 8, RED), (50, 10, BLUE), (32, 22, YEL), (10, 24, BLUE), (54, 24, RED)]
+    bursts = [(12, 9, RED), (50, 10, BLUE), (32, 22, YEL), (10, 24, BLUE), (54, 23, RED)]
     for i in range(12):
         cv = Canvas()
         for j, (cx, cy, col) in enumerate(bursts):
@@ -291,17 +337,12 @@ def bills_win():
         frames.append((cv, 80))
     for i in range(12):
         cv = Canvas()
-        confetti(cv, 16, 200 + i)
-        cv.text("BILLS", 3, 1, BLUE if i % 2 == 0 else RED, F5, 2)
-        cv.text("WIN!", 9, 17, RED if i % 2 == 0 else BLUE, F5, 2)
+        ctext(cv, "BILLS", 1, BLUE if i % 2 == 0 else RED, F5, 2)
+        ctext(cv, "WIN!", 17, RED if i % 2 == 0 else BLUE, F5, 2)
+        confetti(cv, 10, 200 + i)
         frames.append((cv, 130))
     frames.append((final(), 2000))
     return frames
-
-
-def redzone_blink():
-    return [(live(redzone=True, blink_on=True, dd="1ST & 10", spot="NE 12"), 700),
-            (live(redzone=True, blink_on=False, dd="1ST & 10", spot="NE 12"), 1300)]
 
 
 # ------------------------------------------------------------- exporters
@@ -336,18 +377,52 @@ def save_anim(name, frames):
                  duration=durs, loop=0, optimize=True)
 
 
+def make_sheet(stills, anims, keys):
+    """Labeled comparison sheet: every still, then key frames of each GIF (LED previews at 1/2 size)."""
+    tw_, th_ = W * CELL // 2, H * CELL // 2
+    tiles = [(n, led_preview(c)) for n, c in stills]
+    for n, frames in anims:
+        for k in keys[n]:
+            tiles.append((f"{n} f{k}", led_preview(frames[k][0])))
+    cols, pad, lab = 3, 10, 22
+    rows = (len(tiles) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * (tw_ + pad) + pad, rows * (th_ + lab + pad) + pad), (20, 20, 20))
+    d = ImageDraw.Draw(sheet)
+    for i, (n, img) in enumerate(tiles):
+        x = pad + (i % cols) * (tw_ + pad)
+        y = pad + (i // cols) * (th_ + lab + pad)
+        d.text((x, y + 5), n, fill=(220, 220, 220))
+        sheet.paste(img.resize((tw_, th_), Image.LANCZOS), (x, y + lab))
+    sheet.save(f"{OUT}/sheet.png")
+
+
 if __name__ == "__main__":
-    save_still("live", live())
-    save_still("next_game", next_game())
-    save_still("gameday", gameday())
-    save_still("halftime", halftime())
-    save_still("final_win", final())
-    save_still("final_loss", final(17, 24, record="9-4", win=False))
-    save_still("wifi_setup", wifi_setup())
-    save_still("no_wifi", no_wifi())
-    save_anim("touchdown", touchdown())
-    save_anim("field_goal", field_goal())
-    save_anim("takeaway", takeaway())
-    save_anim("bills_win", bills_win())
-    save_anim("redzone", redzone_blink())
+    stills = [
+        ("live", live()),
+        ("live_down", live_down()),
+        ("halftime", halftime()),
+        ("final_win", final()),
+        ("final_loss", final(17, 24, record="9-4", win=False)),
+        ("next_game", next_game()),
+        ("gameday", gameday()),
+        ("wifi_setup", wifi_setup()),
+        ("no_wifi", no_wifi()),
+    ]
+    for n, cv in stills:
+        save_still(n, cv)
+    anims = [
+        ("redzone", redzone_blink()),
+        ("touchdown", touchdown()),
+        ("field_goal", field_goal()),
+        ("takeaway", takeaway()),
+        ("bills_win", bills_win()),
+    ]
+    for n, fr in anims:
+        save_anim(n, fr)
+    keys = {"redzone": [0, 1],
+            "touchdown": [0, 5, 10, 12, 24, 30],
+            "field_goal": [0, 4, 8, 14, 18, 23],
+            "takeaway": [0, 1, 8, 12],
+            "bills_win": [0, 5, 9, 14, 20, 24]}
+    make_sheet(stills, anims, keys)
     print("done")

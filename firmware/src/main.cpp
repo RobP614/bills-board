@@ -6,6 +6,7 @@
 #include "config.h"
 #include "display.h"
 #include "fonts.h"
+#include "mock_frames.h"
 #include "pins.h"
 
 // ---------------------------------------------------------------- screens
@@ -53,11 +54,32 @@ static void screenFontTest() {
   drawTextCentered(PANEL_W / 2, 26, "ABCDEFGHIJKLM", COLOR_WHITE, FONT_F3);
 }
 
+// Bold-style screen mockups rendered by tools/mockups/render.py, exported by export_frames.py (1 px = 1 LED).
+template <int N>
+static void screenMockFrame() {
+  clearScreen();
+  const uint8_t *p = MOCK_FRAMES[N].rgb;
+  for (int y = 0; y < PANEL_H; y++)
+    for (int x = 0; x < PANEL_W; x++, p += 3) {
+      uint32_t c = rgb(p[0], p[1], p[2]);
+      if (c) drawPixel(x, y, c);
+    }
+}
+
 struct Screen {
   const char *name;
   void (*draw)();
 };
 static const Screen SCREENS[] = {
+    {"live", screenMockFrame<0>},
+    {"live (down)", screenMockFrame<1>},
+    {"halftime", screenMockFrame<2>},
+    {"final win", screenMockFrame<3>},
+    {"final loss", screenMockFrame<4>},
+    {"next game", screenMockFrame<5>},
+    {"game day", screenMockFrame<6>},
+    {"wifi setup", screenMockFrame<7>},
+    {"no wifi", screenMockFrame<8>},
     {"ORIENTATION", screenOrientation},
     {"COLOR BARS", screenColorBars},
     {"HEADER TEST", screenHeaderTest},
