@@ -17,6 +17,7 @@
 #include "model/semver.h"
 #include "net.h"
 #include "relay.h"
+#include "watchdog.h"
 
 #ifndef BB_FAIL_VALIDATION
 #define BB_FAIL_VALIDATION 0   // -DBB_FAIL_VALIDATION=1: image never validates itself (rollback test build)
@@ -60,7 +61,7 @@ static void setResult(const char *fmt, ...) {
 static String nvsGetString(const char *key) {
   Preferences p;
   p.begin("ota", false);
-  String v = p.getString(key, "");
+  String v = p.isKey(key) ? p.getString(key, "") : String();   // isKey first: a missing key logs a noisy NOT_FOUND error
   p.end();
   return v;
 }
@@ -69,7 +70,7 @@ static OtaAttempts nvsGetAttempts() {
   const String v = nvsGetString("attv");
   Preferences p;
   p.begin("ota", false);
-  const int n = p.getInt("attn", 0);
+  const int n = p.isKey("attn") ? p.getInt("attn", 0) : 0;
   p.end();
   if (v.length() && v.length() < sizeof a.version && n > 0) {
     strcpy(a.version, v.c_str());
@@ -92,7 +93,7 @@ static void nvsPutAttempts(const OtaAttempts &a) {
 static int nvsGetNight() {
   Preferences p;
   p.begin("ota", false);
-  const int v = p.getInt("night", 0);
+  const int v = p.isKey("night") ? p.getInt("night", 0) : 0;
   p.end();
   return v;
 }
@@ -147,6 +148,7 @@ void otaNoteGoodPoll() { gate.goodPoll(); }
 // ---------------------------------------------------------------- manifest + download
 // One HTTPS GET of the manifest from the relay (core CA bundle). Returns the HTTP status or a negative error.
 static int fetchManifest(String &body) {
+  WdtBlocking blocking(WDT_SLOT_OTA);   // TLS + HTTP: supervised by the loop task instead of the 30 s feed
   NetworkClientSecure client;
   client.useBuiltinCACertBundle();
   client.setTimeout(HTTP_TIMEOUT_MS / 1000);
@@ -180,6 +182,9 @@ static void toHex(const uint8_t *d, size_t n, char *out) {
 // Streams the image over HTTPS (GitHub asset URLs 302 to a CDN host, which is followed) into the next OTA slot,
 // hashing as it goes. The hash is compared with the manifest BEFORE Update.end(true) makes the slot bootable.
 static DlResult downloadAndFlash(const OtaManifest &m) {
+  // The connect, the GET and the flash erase in Update.begin() can each take a while: off the task watchdog (but
+  // supervised) until the streaming loop starts, which then feeds the watchdog on every pass.
+  WdtBlocking blocking(WDT_SLOT_OTA);
   const esp_partition_t *next = esp_ota_get_next_update_partition(nullptr);
   if (!next) {
     setResult("no OTA slot to write (partition table?)");
@@ -231,6 +236,7 @@ static DlResult downloadAndFlash(const OtaManifest &m) {
     result = DlResult::Rejected;
   } else {
     begun = true;
+    blocking.end();   // back on the task watchdog: the loop below feeds it every pass
     progressPct = 0;
     updating = true;
     auto *stream = http.getStreamPtr();
@@ -238,6 +244,7 @@ static DlResult downloadAndFlash(const OtaManifest &m) {
     uint32_t lastData = millis();
     bool failed = false;
     while (written < total && !failed) {
+      wdtFeed();   // OTA_STALL_MS (30 s without data) is the real stall guard, so a quiet stream is not a hang
       const int avail = stream->available();
       if (avail <= 0) {
         if (!stream->connected()) {
@@ -324,6 +331,7 @@ static CheckResult runCheck(bool force, bool manual) {
     const uint32_t before = relayStatus().polls;
     relayForcePoll();
     for (int i = 0; i < 300; i++) {   // up to 30 s (a poll has a 5 s timeout, plus the clock-bootstrap retry)
+      wdtFeed();
       vTaskDelay(pdMS_TO_TICKS(100));
       const RelayStatus rs = relayStatus();
       if (rs.polls != before) {
@@ -374,7 +382,9 @@ static CheckResult runCheck(bool force, bool manual) {
 }
 
 static void otaTask(void *) {
+  wdtSubscribeSelf();
   for (;;) {
+    wdtFeed();
     vTaskDelay(pdMS_TO_TICKS(1000));
     tickRollback();
     if (checkRequested) {

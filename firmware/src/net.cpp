@@ -44,8 +44,8 @@ static String savedSsid() {
 
 static bool loadVerified() {
   Preferences p;
-  p.begin("bb", true);
-  const String ok = p.getString("okssid", "");
+  p.begin("bb", false);   // read-write: opening a missing namespace read-only logs an error
+  const String ok = p.isKey("okssid") ? p.getString("okssid", "") : String();   // isKey: no NOT_FOUND log
   p.end();
   return ok.length() > 0 && ok == savedSsid();
 }

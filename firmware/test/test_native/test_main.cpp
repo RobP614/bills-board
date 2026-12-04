@@ -11,11 +11,15 @@
 #include "config.h"
 #include "gen/anims_gen.h"
 #include "model/bills_state.h"
+#include "model/block_guard.h"
+#include "model/brightness.h"
+#include "model/crash_guard.h"
 #include "model/demo.h"
 #include "model/eastern.h"
 #include "model/event_player.h"
 #include "model/ota_policy.h"
 #include "model/semver.h"
+#include "model/soak_stats.h"
 #include "render/anim.h"
 #include "render/frame.h"
 #include "render/screens.h"
@@ -1667,6 +1671,476 @@ static void test_rollback_gate() {
 }
 
 
+
+// ------------------------------------------------------------------ Phase 6: hardening
+static void test_safe_mode_screen() {
+  Frame f;
+  screenSafeMode(f);
+  assertFrameEquals(EXPECTED_safe_mode, f, "safe_mode");
+  renderScreen(f, ScreenKind::SafeMode, BillsState(), SelectInput());
+  assertFrameEquals(EXPECTED_safe_mode, f, "safe_mode (selector)");
+}
+
+static void test_safe_mode_screen_priority() {
+  const BillsState live = parseCase("live-bills-ball");
+  SelectInput in;
+  in.safeMode = true;
+  TEST_ASSERT_EQUAL(ScreenKind::SafeMode, chooseScreen(live, in));
+  TEST_ASSERT_EQUAL(ScreenKind::SafeMode, chooseScreen(BillsState(), in));   // even before the first poll
+  in.offlineLong = true;
+  TEST_ASSERT_EQUAL(ScreenKind::SafeMode, chooseScreen(live, in));
+  in.portalOpen = true;   // WiFi setup still wins: with no WiFi the board could never recover
+  TEST_ASSERT_EQUAL(ScreenKind::WifiSetup, chooseScreen(live, in));
+  TEST_ASSERT_EQUAL_STRING("safe_mode", screenName(ScreenKind::SafeMode));
+}
+
+static int litInRect(const Frame &f, int x0, int y0, int x1, int y1) {
+  int n = 0;
+  for (int y = y0; y <= y1; y++)
+    for (int x = x0; x <= x1; x++)
+      if (f.get(x, y) != 0) n++;
+  return n;
+}
+
+static void test_live_stale_blanks_clock() {
+  BillsState s = mockState();   // q Q3, clock 8:42, dd "2ND & 7"
+  SelectInput in;
+  in.liveStale = true;
+  for (uint32_t ph : {0u, 1000u, 4500u, 5900u}) {   // never alternates back to the clock line
+    in.phaseMs = ph;
+    in.downPhase = ph >= LIVE_CLOCK_MS;
+    TEST_ASSERT_EQUAL(ScreenKind::LiveStale, chooseScreen(s, in));
+  }
+  Frame f, down;
+  renderScreen(f, ScreenKind::LiveStale, s, in);
+  screenLive(down, s, true);
+  TEST_ASSERT_EQUAL_MEMORY(down.rgb, f.rgb, sizeof f.rgb);   // exactly the live_down screen
+  assertFrameEquals(EXPECTED_live_down, f, "live stale = live_down");
+
+  // No down line (kickoff, between plays): the clock is simply gone, the quarter stays.
+  s.dd[0] = 0;
+  renderScreen(f, ScreenKind::LiveStale, s, in);
+  Frame clock;
+  screenLive(clock, s, false);
+  TEST_ASSERT_TRUE(litInRect(clock, 28, 24, 62, 31) > 0);   // the normal screen draws the clock here
+  TEST_ASSERT_EQUAL(0, litInRect(f, 20, 24, 63, 31));
+  TEST_ASSERT_TRUE(litInRect(f, 0, 24, 19, 31) > 0);        // "3RD" still there
+  TEST_ASSERT_EQUAL_MEMORY(clock.rgb, f.rgb, 24 * FRAME_W * 3);   // everything above the status line is unchanged
+
+  // Not stale: normal alternation. Halftime and non-live states ignore the flag. Offline (>2 min) still wins.
+  in.liveStale = false;
+  in.downPhase = false;
+  TEST_ASSERT_EQUAL(ScreenKind::Live, chooseScreen(mockState(), in));
+  in.liveStale = true;
+  BillsState half = mockState();
+  strcpy(half.q, "HALF");
+  TEST_ASSERT_EQUAL(ScreenKind::Halftime, chooseScreen(half, in));
+  BillsState post = parseCase("final-win");
+  TEST_ASSERT_EQUAL(ScreenKind::FinalWin, chooseScreen(post, in));
+  in.offlineLong = true;
+  TEST_ASSERT_EQUAL(ScreenKind::NoWifi, chooseScreen(mockState(), in));
+  // Red zone while stale: no RED ZONE bar flashing, no clock.
+  BillsState rz = mockState();
+  rz.redzone = true;
+  in.offlineLong = false;
+  in.phaseMs = 100;
+  TEST_ASSERT_EQUAL(ScreenKind::LiveStale, chooseScreen(rz, in));
+}
+
+static void test_event_skip_marks_handled_without_playing() {
+  struct Mem : EventIdStore {
+    char id[28] = "";
+    int saves = 0;
+    void load(char *out, size_t n) override { strncpy(out, id, n); }
+    void save(const char *i) override {
+      strncpy(id, i, sizeof id - 1);
+      saves++;
+    }
+  } mem;
+  EventPlayer p(&mem);
+  p.begin();
+  BillsState s = mockState();
+  strcpy(s.eventId, "evt-1");
+  strcpy(s.eventType, "TD");
+  p.skip(s, false);
+  TEST_ASSERT_FALSE(p.active());
+  TEST_ASSERT_EQUAL_STRING("evt-1", p.lastPlayedId());
+  TEST_ASSERT_EQUAL(1, mem.saves);
+  TEST_ASSERT_TRUE(p.onState(s, 1000, false) == EventDecision::Ignored);   // later: not replayed
+  p.skip(s, false);
+  TEST_ASSERT_EQUAL(1, mem.saves);   // same id: no extra flash write
+  strcpy(s.eventId, "evt-2");        // a new event after safe mode still plays
+  TEST_ASSERT_TRUE(p.onState(s, 2000, false) == EventDecision::Started);
+  p.skip(s, false);                  // skip also drops a running animation
+  TEST_ASSERT_FALSE(p.active());
+  BillsState none = mockState();     // no event: nothing happens
+  p.skip(none, false);
+  TEST_ASSERT_EQUAL_STRING("evt-2", p.lastPlayedId());
+}
+
+// ---- night dimming
+
+static void test_brightness_constants() {
+  TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_CAP, BRIGHTNESS_DAY);   // owner decision: day = cap
+  TEST_ASSERT_EQUAL_UINT8(38, BRIGHTNESS_NIGHT);
+  TEST_ASSERT_TRUE(BRIGHTNESS_NIGHT <= BRIGHTNESS_CAP);
+  TEST_ASSERT_FLOAT_WITHIN(0.5f, 15.0f, BRIGHTNESS_NIGHT * 100.0f / 255.0f);   // about 15%
+}
+
+static void test_brightness_day_night_boundaries() {
+  for (int mo : {12, 7}) {   // EST and EDT: local wall clock either way
+    const int y = 2026;
+    TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_DAY, brightnessForEpoch(et(y, mo, 15, 21, 59), GameState::None));
+    TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_NIGHT, brightnessForEpoch(et(y, mo, 15, 22, 0), GameState::None));
+    TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_NIGHT, brightnessForEpoch(et(y, mo, 15, 23, 59), GameState::Pre));
+    TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_NIGHT, brightnessForEpoch(et(y, mo, 16, 0, 0), GameState::Post));
+    TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_NIGHT, brightnessForEpoch(et(y, mo, 16, 6, 59), GameState::None));
+    TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_DAY, brightnessForEpoch(et(y, mo, 16, 7, 0), GameState::None));
+    TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_DAY, brightnessForEpoch(et(y, mo, 16, 12, 0), GameState::Pre));
+  }
+  // UTC midnight is 19:00/20:00 Eastern: still day (the zone, not UTC, decides)
+  TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_DAY, brightnessForEpoch(1796601600, GameState::None));   // 2026-12-07 00:00 UTC
+  // clock not known yet: day
+  TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_DAY, brightnessForEpoch(0, GameState::None));
+}
+
+static void test_brightness_live_game_exception() {
+  // state "in" = day brightness even in the middle of the night (Sunday Night Football, overtime, west-coast game)
+  for (int h : {22, 23, 0, 3, 6})
+    TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_DAY, brightnessForEpoch(et(2026, 12, 14, h, 30), GameState::In));
+  TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_NIGHT, brightnessForEpoch(et(2026, 12, 14, 23, 30), GameState::Post));   // game over
+}
+
+static void test_brightness_never_above_cap() {
+  const GameState states[] = {GameState::None, GameState::Pre, GameState::In, GameState::Post};
+  for (GameState st : states)
+    for (int h = 0; h < 24; h++)
+      for (int m : {0, 30, 59}) {
+        const uint8_t b = brightnessForEpoch(et(2026, 11, 1, h, m), st);   // includes the DST change day
+        TEST_ASSERT_TRUE(b <= BRIGHTNESS_CAP);
+        TEST_ASSERT_TRUE(b >= BRIGHTNESS_NIGHT);
+      }
+}
+
+static void test_brightness_fader() {
+  BrightnessFader f;
+  f.begin(BRIGHTNESS_DAY);
+  TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_DAY, f.update(BRIGHTNESS_DAY, 1000));   // steady: no change
+  TEST_ASSERT_FALSE(f.fading());
+  // day -> night over BRIGHTNESS_FADE_MS, monotonic, never outside [night, day]
+  uint8_t prev = f.update(BRIGHTNESS_NIGHT, 5000);   // fade starts now
+  TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_DAY, prev);
+  TEST_ASSERT_TRUE(f.fading());
+  for (uint32_t t = 5000; t <= 5000 + BRIGHTNESS_FADE_MS; t += 50) {
+    const uint8_t v = f.update(BRIGHTNESS_NIGHT, t);
+    TEST_ASSERT_TRUE(v <= prev);
+    TEST_ASSERT_TRUE(v >= BRIGHTNESS_NIGHT && v <= BRIGHTNESS_DAY);
+    prev = v;
+  }
+  TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_NIGHT, prev);
+  // halfway point is about halfway
+  f.jumpTo(BRIGHTNESS_DAY);
+  f.update(BRIGHTNESS_NIGHT, 100000);
+  const int mid = f.update(BRIGHTNESS_NIGHT, 100000 + BRIGHTNESS_FADE_MS / 2);
+  TEST_ASSERT_INT_WITHIN(2, (BRIGHTNESS_DAY + BRIGHTNESS_NIGHT) / 2, mid);
+  // retarget mid-fade (a game starts at 22:30): fade up from the current value, not from the old start
+  const uint8_t at = f.update(BRIGHTNESS_DAY, 100000 + BRIGHTNESS_FADE_MS / 2 + 10);
+  TEST_ASSERT_TRUE(at >= BRIGHTNESS_NIGHT && at <= mid + 1);
+  TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_DAY, f.update(BRIGHTNESS_DAY, 100000 + BRIGHTNESS_FADE_MS * 3));
+  // a target above the cap is clamped
+  TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_CAP, f.update(255, 200000 + 10 * BRIGHTNESS_FADE_MS));
+  // millis() wrap-around
+  f.jumpTo(BRIGHTNESS_DAY);
+  f.update(BRIGHTNESS_NIGHT, 0xFFFFFF00u);
+  TEST_ASSERT_EQUAL_UINT8(BRIGHTNESS_NIGHT, f.update(BRIGHTNESS_NIGHT, 0xFFFFFF00u + BRIGHTNESS_FADE_MS));
+}
+
+// ---- crash fallback
+static const uint32_t FW_A = 0xAAAA0001;
+
+// One boot: the previous boot ran `ranS` seconds (ticked once a second, last tick at ranS), then `reason`.
+static CrashBootResult bootAfter(CrashRecord &r, uint32_t ranS, ResetReason reason, uint32_t fw = FW_A) {
+  crashGuardTick(r, ranS);
+  return crashGuardBoot(r, reason, fw);
+}
+static CrashRecord freshRecord() {
+  CrashRecord r;
+  memset(&r, 0xA5, sizeof r);   // RTC_NOINIT contents are garbage after a power loss
+  crashGuardBoot(r, ResetReason::PowerOn, FW_A);
+  return r;
+}
+
+static void test_crash_reason_classes() {
+  for (ResetReason r : {ResetReason::Panic, ResetReason::IntWdt, ResetReason::TaskWdt, ResetReason::Wdt, ResetReason::Brownout})
+    TEST_ASSERT_TRUE(resetIsAbnormal(r));
+  for (ResetReason r : {ResetReason::PowerOn, ResetReason::External, ResetReason::Software, ResetReason::DeepSleep,
+                        ResetReason::Unknown, ResetReason::Other})
+    TEST_ASSERT_FALSE(resetIsAbnormal(r));
+  TEST_ASSERT_TRUE(resetClearsHistory(ResetReason::PowerOn));
+  TEST_ASSERT_TRUE(resetClearsHistory(ResetReason::External));
+  TEST_ASSERT_FALSE(resetClearsHistory(ResetReason::Software));
+  TEST_ASSERT_FALSE(resetClearsHistory(ResetReason::Panic));
+  TEST_ASSERT_EQUAL_STRING("TASK_WDT", resetReasonName(ResetReason::TaskWdt));
+  TEST_ASSERT_EQUAL_STRING("BROWNOUT", resetReasonName(ResetReason::Brownout));
+}
+
+static void test_crash_power_on_starts_clean() {
+  CrashRecord r;
+  memset(&r, 0xFF, sizeof r);   // garbage
+  CrashBootResult b = crashGuardBoot(r, ResetReason::PowerOn, FW_A);
+  TEST_ASSERT_TRUE(b.recordReset);
+  TEST_ASSERT_FALSE(b.safe);
+  TEST_ASSERT_FALSE(b.abnormal);
+  TEST_ASSERT_TRUE(crashRecordValid(r));
+  // garbage record after a panic (RTC memory lost): start over but still count this crash
+  memset(&r, 0x5A, sizeof r);
+  b = crashGuardBoot(r, ResetReason::Panic, FW_A);
+  TEST_ASSERT_TRUE(b.recordReset);
+  TEST_ASSERT_TRUE(b.abnormal);
+  TEST_ASSERT_EQUAL(1, b.recentCrashes);
+  TEST_ASSERT_FALSE(b.safe);
+}
+
+static void test_crash_three_in_ten_minutes_enters_safe_mode() {
+  CrashRecord r = freshRecord();
+  CrashBootResult b = bootAfter(r, 120, ResetReason::Panic);
+  TEST_ASSERT_EQUAL(1, b.recentCrashes);
+  TEST_ASSERT_FALSE(b.safe);
+  b = bootAfter(r, 90, ResetReason::TaskWdt);
+  TEST_ASSERT_EQUAL(2, b.recentCrashes);
+  TEST_ASSERT_FALSE(b.safe);
+  b = bootAfter(r, 60, ResetReason::Brownout);
+  TEST_ASSERT_EQUAL(3, b.recentCrashes);
+  TEST_ASSERT_TRUE(b.safe);
+  TEST_ASSERT_TRUE(b.enteredNow);
+  TEST_ASSERT_TRUE(b.brownout);
+  TEST_ASSERT_EQUAL_UINT32(1, r.safeEntries);
+  TEST_ASSERT_EQUAL_UINT32(3, r.abnormalTotal);
+  // a normal (software) reboot in safe mode stays in safe mode; entering is not repeated
+  b = bootAfter(r, 30, ResetReason::Software);
+  TEST_ASSERT_TRUE(b.safe);
+  TEST_ASSERT_FALSE(b.enteredNow);
+  TEST_ASSERT_EQUAL_UINT32(1, r.safeEntries);
+}
+
+static void test_crash_spread_out_does_not_enter_safe_mode() {
+  CrashRecord r = freshRecord();
+  CrashBootResult b;
+  for (int i = 0; i < 6; i++) {   // one crash every 400 s: never 3 inside 600 s
+    b = bootAfter(r, 400, ResetReason::Panic);
+    TEST_ASSERT_FALSE(b.safe);
+    TEST_ASSERT_TRUE(b.recentCrashes <= 2);
+  }
+  TEST_ASSERT_EQUAL_UINT32(6, r.abnormalTotal);
+  // exactly on the window edge counts, one second later does not
+  r = freshRecord();
+  bootAfter(r, 0, ResetReason::Panic);                 // t = 0
+  bootAfter(r, 300, ResetReason::Panic);               // t = 300
+  b = bootAfter(r, CRASH_WINDOW_S - 300, ResetReason::Panic);   // t = 600
+  TEST_ASSERT_TRUE(b.safe);
+  r = freshRecord();
+  bootAfter(r, 0, ResetReason::Panic);
+  bootAfter(r, 300, ResetReason::Panic);
+  b = bootAfter(r, CRASH_WINDOW_S - 300 + 1, ResetReason::Panic);   // t = 601
+  TEST_ASSERT_FALSE(b.safe);
+}
+
+static void test_crash_software_resets_do_not_count() {
+  CrashRecord r = freshRecord();
+  for (int i = 0; i < 10; i++) {   // OTA reboots, WiFi-setup restarts, rollbacks: normal
+    const CrashBootResult b = bootAfter(r, 20, ResetReason::Software);
+    TEST_ASSERT_FALSE(b.safe);
+    TEST_ASSERT_EQUAL(0, b.recentCrashes);
+  }
+  // history survives a software reset in between
+  bootAfter(r, 20, ResetReason::Panic);
+  bootAfter(r, 20, ResetReason::Software);
+  const CrashBootResult b = bootAfter(r, 20, ResetReason::Panic);
+  TEST_ASSERT_EQUAL(2, b.recentCrashes);
+}
+
+static void test_crash_power_cycle_and_reset_button_clear() {
+  CrashRecord r = freshRecord();
+  bootAfter(r, 10, ResetReason::Panic);
+  bootAfter(r, 10, ResetReason::Panic);
+  CrashBootResult b = bootAfter(r, 10, ResetReason::Panic);
+  TEST_ASSERT_TRUE(b.safe);
+  b = bootAfter(r, 10, ResetReason::PowerOn);   // unplugged and plugged in again
+  TEST_ASSERT_FALSE(b.safe);
+  TEST_ASSERT_TRUE(b.recordReset);
+  TEST_ASSERT_EQUAL_UINT32(0, r.abnormalTotal);
+  bootAfter(r, 10, ResetReason::Panic);
+  bootAfter(r, 10, ResetReason::Panic);
+  b = bootAfter(r, 10, ResetReason::Panic);
+  TEST_ASSERT_TRUE(b.safe);
+  b = bootAfter(r, 10, ResetReason::External);   // RESET button or a USB flash
+  TEST_ASSERT_FALSE(b.safe);
+}
+
+static void test_crash_new_firmware_and_corruption_start_over() {
+  CrashRecord r = freshRecord();
+  bootAfter(r, 10, ResetReason::Panic);
+  bootAfter(r, 10, ResetReason::Panic);
+  CrashBootResult b = bootAfter(r, 10, ResetReason::Panic);
+  TEST_ASSERT_TRUE(b.safe);
+  b = bootAfter(r, 10, ResetReason::Software, 0xBBBB0002);   // OTA delivered a different version
+  TEST_ASSERT_TRUE(b.recordReset);
+  TEST_ASSERT_FALSE(b.safe);
+  // corrupted record (checksum): start over
+  r = freshRecord();
+  bootAfter(r, 10, ResetReason::Panic);
+  crashGuardTick(r, 20);
+  r.crashS[0] ^= 1;
+  TEST_ASSERT_FALSE(crashRecordValid(r));
+  b = crashGuardBoot(r, ResetReason::Panic, FW_A);
+  TEST_ASSERT_TRUE(b.recordReset);
+  TEST_ASSERT_EQUAL(1, b.recentCrashes);
+  TEST_ASSERT_EQUAL_UINT32(crashFwHash("0.3.0"), crashFwHash("0.3.0"));
+  TEST_ASSERT_TRUE(crashFwHash("0.3.0") != crashFwHash("0.3.1"));
+}
+
+static void test_crash_safe_mode_ends_after_30_min_without_crash() {
+  CrashRecord r = freshRecord();
+  bootAfter(r, 10, ResetReason::Panic);
+  bootAfter(r, 10, ResetReason::Panic);
+  CrashBootResult b = bootAfter(r, 10, ResetReason::Panic);
+  TEST_ASSERT_TRUE(b.safe);
+  TEST_ASSERT_EQUAL_UINT32(SAFE_EXIT_S, crashSafeRemainingS(r, 0));
+  TEST_ASSERT_FALSE(crashGuardTick(r, SAFE_EXIT_S - 1));
+  TEST_ASSERT_TRUE(r.safe);
+  TEST_ASSERT_EQUAL_UINT32(1, crashSafeRemainingS(r, SAFE_EXIT_S - 1));
+  TEST_ASSERT_TRUE(crashGuardTick(r, SAFE_EXIT_S));   // exactly 30 min: leaves, reported once
+  TEST_ASSERT_FALSE(r.safe);
+  TEST_ASSERT_EQUAL_UINT32(0, crashSafeRemainingS(r, SAFE_EXIT_S));
+  TEST_ASSERT_FALSE(crashGuardTick(r, SAFE_EXIT_S + 1));
+  // and the history is gone: it takes 3 fresh crashes to come back
+  b = bootAfter(r, SAFE_EXIT_S + 5, ResetReason::Panic);
+  TEST_ASSERT_FALSE(b.safe);
+  TEST_ASSERT_EQUAL(1, b.recentCrashes);
+}
+
+static void test_crash_crash_in_safe_mode_restarts_the_30_minutes() {
+  CrashRecord r = freshRecord();
+  bootAfter(r, 10, ResetReason::Panic);
+  bootAfter(r, 10, ResetReason::Panic);
+  bootAfter(r, 10, ResetReason::Panic);
+  TEST_ASSERT_TRUE(r.safe);
+  // 25 min later it crashes again: the old crashes have left the 10-min window, but safe mode stays
+  CrashBootResult b = bootAfter(r, 25 * 60, ResetReason::TaskWdt);
+  TEST_ASSERT_TRUE(b.safe);
+  TEST_ASSERT_FALSE(b.enteredNow);
+  TEST_ASSERT_EQUAL_UINT32(SAFE_EXIT_S, crashSafeRemainingS(r, 0));   // the clock restarted at this crash
+  TEST_ASSERT_FALSE(crashGuardTick(r, SAFE_EXIT_S - 1));
+  TEST_ASSERT_TRUE(crashGuardTick(r, SAFE_EXIT_S));
+  // a software reboot after the 30 min has passed (power-fail-free): the boot itself clears safe mode
+  r = freshRecord();
+  bootAfter(r, 5, ResetReason::Panic);
+  bootAfter(r, 5, ResetReason::Panic);
+  bootAfter(r, 5, ResetReason::Panic);
+  TEST_ASSERT_TRUE(r.safe);
+  b = bootAfter(r, SAFE_EXIT_S - 10, ResetReason::Software);   // 29:50 since the last crash: still safe
+  TEST_ASSERT_TRUE(b.safe);
+  b = bootAfter(r, 20, ResetReason::Software);                 // now past 30 min
+  TEST_ASSERT_FALSE(b.safe);
+}
+
+static void test_crash_keeps_only_the_newest_crashes() {
+  CrashRecord r = freshRecord();
+  for (int i = 0; i < 20; i++) bootAfter(r, 1000, ResetReason::Panic);   // far apart: never safe
+  TEST_ASSERT_TRUE(r.nCrash <= CRASH_LIMIT);
+  TEST_ASSERT_EQUAL_UINT32(20, r.abnormalTotal);
+  TEST_ASSERT_FALSE(r.safe);
+}
+
+// ---- watchdog supervision of blocked tasks
+static void test_block_guard() {
+  BlockGuard g;
+  TEST_ASSERT_EQUAL(-1, g.overdue(1000000, WDT_BLOCKING_MAX_MS));
+  g.enter(0, 1000);
+  g.enter(1, 50000);
+  TEST_ASSERT_TRUE(g.blocked(0));
+  TEST_ASSERT_EQUAL(-1, g.overdue(1000 + WDT_BLOCKING_MAX_MS, WDT_BLOCKING_MAX_MS));       // exactly at the limit: ok
+  TEST_ASSERT_EQUAL(0, g.overdue(1001 + WDT_BLOCKING_MAX_MS, WDT_BLOCKING_MAX_MS));
+  g.leave(0);
+  TEST_ASSERT_FALSE(g.blocked(0));
+  TEST_ASSERT_EQUAL(-1, g.overdue(1001 + WDT_BLOCKING_MAX_MS, WDT_BLOCKING_MAX_MS));
+  TEST_ASSERT_EQUAL(1, g.overdue(50001 + WDT_BLOCKING_MAX_MS, WDT_BLOCKING_MAX_MS));
+  g.enter(2, 0);   // time 0 is stored as 1: still counts as blocked
+  TEST_ASSERT_TRUE(g.blocked(2));
+  g.enter(9, 5);   // out of range: ignored
+  g.leave(-1);
+  // wrap-around of millis()
+  BlockGuard w;
+  w.enter(0, 0xFFFFFFF0u);
+  TEST_ASSERT_EQUAL(-1, w.overdue(100, WDT_BLOCKING_MAX_MS));
+  TEST_ASSERT_EQUAL(0, w.overdue(WDT_BLOCKING_MAX_MS + 0x20u, WDT_BLOCKING_MAX_MS));
+  TEST_ASSERT_TRUE(WDT_BLOCKING_MAX_MS > WDT_TIMEOUT_S * 1000);   // supervision is a longer leash than a plain feed
+}
+
+// ---- soak stats
+static void test_soak_stats() {
+  LoopGapTracker t;
+  TEST_ASSERT_EQUAL_UINT32(0, t.maxGapMs());
+  t.note(1000);   // first call only starts the clock
+  t.note(1020);
+  t.note(1050);
+  TEST_ASSERT_EQUAL_UINT32(30, t.maxGapMs());
+  t.note(1700);
+  t.note(1710);
+  TEST_ASSERT_EQUAL_UINT32(650, t.maxGapMs());
+  LoopGapTracker w;
+  w.note(0xFFFFFFF0u);
+  w.note(0x10u);   // wrapped: a 32 ms gap, not 4 billion
+  TEST_ASSERT_EQUAL_UINT32(32, w.maxGapMs());
+
+  char b[64];
+  formatDuration(45, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("45s", b);
+  formatDuration(12 * 60 + 7, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("12m07s", b);
+  formatDuration(3 * 3600 + 5 * 60, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("3h05m", b);
+  formatDuration(86400 + 2 * 3600 + 13 * 60, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("1d02h13m", b);
+
+  SoakStats s;
+  s.uptimeS = 7500;
+  s.minFreeHeap = 123456;
+  s.maxLoopGapMs = 87;
+  s.polls = 400;
+  s.pollFails = 3;
+  s.longestPollMs = 2100;
+  s.resetReason = "TASK_WDT";
+  s.safeEntries = 1;
+  s.abnormalResets = 4;
+  char line[220];
+  formatStatsLine(s, line, sizeof line);
+  TEST_ASSERT_NOT_NULL(strstr(line, "up=2h05m"));
+  TEST_ASSERT_NOT_NULL(strstr(line, "heapMin=123456"));
+  TEST_ASSERT_NOT_NULL(strstr(line, "loopMax=87ms"));
+  TEST_ASSERT_NOT_NULL(strstr(line, "polls=400 fail=3"));
+  TEST_ASSERT_NOT_NULL(strstr(line, "pollMax=2100ms"));
+  TEST_ASSERT_NOT_NULL(strstr(line, "rst=TASK_WDT"));
+  TEST_ASSERT_NULL(strstr(line, "SAFE-MODE"));
+  TEST_ASSERT_NULL(strchr(line, '\n'));   // one line
+  s.safeMode = true;
+  formatStatsLine(s, line, sizeof line);
+  TEST_ASSERT_NOT_NULL(strstr(line, "SAFE-MODE"));
+  char sum[600];
+  formatStatsSummary(s, sum, sizeof sum);
+  TEST_ASSERT_NOT_NULL(strstr(sum, "min free heap     123456 bytes"));
+  TEST_ASSERT_NOT_NULL(strstr(sum, "max loop gap      87 ms"));
+  TEST_ASSERT_NOT_NULL(strstr(sum, "polls             400 (failed 3)"));
+  TEST_ASSERT_NOT_NULL(strstr(sum, "longest poll      2100 ms"));
+  TEST_ASSERT_NOT_NULL(strstr(sum, "ACTIVE"));
+  int lines = 1;
+  for (const char *c = sum; *c; c++) lines += *c == '\n';
+  TEST_ASSERT_TRUE(lines <= 12);   // fits one terminal screen
+  formatStatsLine(s, line, 20);    // truncation never overflows
+  TEST_ASSERT_EQUAL(19, (int)strlen(line));
+}
+
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_live);
@@ -1723,5 +2197,26 @@ int main() {
   RUN_TEST(test_ota_attempt_counter);
   RUN_TEST(test_poll_backoff_cap_when_pending_verify);
   RUN_TEST(test_rollback_gate);
+  RUN_TEST(test_safe_mode_screen);
+  RUN_TEST(test_safe_mode_screen_priority);
+  RUN_TEST(test_live_stale_blanks_clock);
+  RUN_TEST(test_event_skip_marks_handled_without_playing);
+  RUN_TEST(test_brightness_constants);
+  RUN_TEST(test_brightness_day_night_boundaries);
+  RUN_TEST(test_brightness_live_game_exception);
+  RUN_TEST(test_brightness_never_above_cap);
+  RUN_TEST(test_brightness_fader);
+  RUN_TEST(test_crash_reason_classes);
+  RUN_TEST(test_crash_power_on_starts_clean);
+  RUN_TEST(test_crash_three_in_ten_minutes_enters_safe_mode);
+  RUN_TEST(test_crash_spread_out_does_not_enter_safe_mode);
+  RUN_TEST(test_crash_software_resets_do_not_count);
+  RUN_TEST(test_crash_power_cycle_and_reset_button_clear);
+  RUN_TEST(test_crash_new_firmware_and_corruption_start_over);
+  RUN_TEST(test_crash_safe_mode_ends_after_30_min_without_crash);
+  RUN_TEST(test_crash_crash_in_safe_mode_restarts_the_30_minutes);
+  RUN_TEST(test_crash_keeps_only_the_newest_crashes);
+  RUN_TEST(test_block_guard);
+  RUN_TEST(test_soak_stats);
   return UNITY_END();
 }

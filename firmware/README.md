@@ -1,4 +1,4 @@
-# Bills Board firmware (Phase 5: OTA updates with rollback)
+# Bills Board firmware (Phase 6: hardening, on top of OTA updates with rollback)
 
 PlatformIO, Arduino framework (pioarduino platform, Arduino core 3.3.13), ESP32-S3
 (Waveshare ESP32-S3-RGB-Matrix, N32R16: 32 MB OPI flash, 16 MB OPI PSRAM).
@@ -48,8 +48,8 @@ Good to know:
 - Time: NTP (`EST5EDT`); if NTP is not reachable the clock is set from the relay's `ts`.
 - Screens: live (quarter + clock for 4 s, then the down line for 2 s), halftime, final win / loss
   (held until 06:00 Eastern the day after the game ended), next game, game day, off-season clock,
-  JOIN WIFI, NO INTERNET. Football shows the team with the ball, timeouts come from the relay. Night dimming
-  comes in a later phase.
+  JOIN WIFI, NO INTERNET, and the crash-fallback SAFE MODE screen. Football shows the team with the ball, timeouts
+  come from the relay.
 - Red zone (`redzone` true): the red rails stay on and the bottom line alternates the red "RED ZONE" bar (0.7 s)
   with the down line (1.3 s) like `redzone.gif`; with no down line it alternates with the clock line.
 - Event animations: when a poll returns an `event.id` different from the last one played, the animation for
@@ -77,7 +77,9 @@ Single keys act immediately; `m` starts a line that ends with Enter.
 | Key | Action |
 |---|---|
 | `h` | help |
-| `s` | status: state, WiFi, RSSI, time, last poll, next poll, heap |
+| `s` | status: state, WiFi, RSSI, time, last poll, next poll, heap, safe mode, brightness |
+| `S` | soak stats (one screen): uptime, reset reason, safe mode, min free heap, max loop gap, polls / failures, longest poll |
+| `P` / `H` | **dev builds only** (`BB_DEV_TOOLS`): `P` crashes (abort → panic reset), `H` hangs the loop 40 s to trip the task watchdog. Three crashes within 10 min enter safe mode |
 | `r` | poll the relay now |
 | `m <name>` | show a relay mock fixture (fetches `?mock=<name>` once; stays until `m live` or reboot; its clocks use the fixture's own `ts`, frozen) |
 | `m list` | print the relay's mock names |
@@ -87,9 +89,9 @@ Single keys act immediately; `m` starts a line that ends with Enter.
 | `W` | erase saved WiFi and reboot into the setup portal (same as BOOT held 5 s) |
 | `t` | hardware test screens: ORIENTATION, then COLOR BARS, then off |
 | `w` | calibration: full-screen white at the calibration level (bypasses `BRIGHTNESS_CAP`) |
-| `+` / `-` | brightness +/- 8 (range 8..255 in calibration, starts at 32); prints `brightness=<n> (<pct>%)` |
-| `c` | show the current cap |
-| `x` | exit calibration / test screen, restore capped brightness |
+| `+` / `-` | brightness +/- 8 (range 8..255 in calibration, starts at 32); prints `brightness=<n> (<pct>%)`. Outside calibration it pauses automatic day/night dimming until `x` |
+| `c` | show the cap, the day / night values and the current brightness |
+| `x` | exit calibration / test screen, restore capped brightness and resume automatic day/night dimming |
 | `v` | version, channel, running partition, OTA state (`PENDING_VERIFY` / `VALID`), rollback gate, install-attempt count, last OTA check |
 | `u` + Enter | check for an update now (ignores the nightly schedule; still skips while a game is `in` or within 3 h of kickoff) |
 | `u!` + Enter | same, but forces the update even during a game / near kickoff / past the 3-strike limit / without a good last poll (still only if the manifest version is newer) |
@@ -97,13 +99,42 @@ Single keys act immediately; `m` starts a line that ends with Enter.
 Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=10s heap=187000`
 (failures print `poll FAIL http=-1 (...) retry=20s`).
 
+## Phase 6: hardening
+- **Night dimming.** Day brightness = `BRIGHTNESS_CAP` (90); night (22:00-07:00 Eastern) = 38 (about 15%). While the relay
+  state is `in` (a live game, including overtime after 22:00) it stays at the day value. Changes fade over about 2 s; the
+  time is the board clock (NTP, else the relay `ts`); with no clock yet it uses the day value. Never above the cap.
+- **Task watchdog (30 s).** The loop task, the relay poll task and the OTA task are subscribed to the ESP-IDF task watchdog
+  (`src/watchdog.*`); a task that does not check in for 30 s causes a panic reset. Long blocking network/flash calls
+  (DNS + TLS + HTTP in the poller, the manifest fetch, the OTA connect and flash erase) cannot feed the watchdog from inside
+  the library, so they are wrapped in `WdtBlocking`: the task steps off the watchdog for that call and the **loop task**
+  supervises it instead, aborting (a panic reset) if one call is still blocked after 75 s. The OTA download loop feeds the
+  watchdog on every chunk (its own 30 s no-data stall check still applies). The rollback gate is untouched: a reset before
+  an image validates still reverts it.
+- **Crash fallback (safe mode).** Every boot logs the reset reason (`reset reason: TASK_WDT (abnormal)`). Abnormal resets
+  (panic, interrupt/task/other watchdog, brownout) are counted in RTC memory, which survives a reset but not a power loss
+  (`src/model/crash_guard.*`, `src/health.*`). **3 abnormal resets within 10 minutes** switch the board to safe mode: a
+  static bold "BILLS" / "BOARD" screen (`safe_mode.png`), no animations, no demo; WiFi setup, WiFi, polling, OTA checks and
+  the serial console keep working so a fixed release can still arrive. It ends after **30 minutes of running without another
+  crash** (a crash in safe mode restarts the 30 minutes) and the normal display resumes; events that happened meanwhile are
+  not replayed. A power-on or RESET-button reset, or a firmware version change (e.g. an OTA update), starts the history over.
+  A brownout counts as a crash and also prints `BROWNOUT — power supply or brightness too high`. Safe mode never hides the
+  JOIN WIFI screen.
+- **Offline.** The last screen stays on; after 2 minutes of WiFi down or failed polls it shows NO INTERNET / RETRYING. A live
+  game whose last good poll is more than 3 minutes old shows the down line instead of the clock line (or just the quarter if
+  there is no down line), so the clock is never frozen. (With the 2-minute NO INTERNET rule above, this only appears when the
+  link still looks healthy but polls have stopped, e.g. a stuck poll.)
+- **Soak test.** Serial `S` prints a one-screen summary (uptime, reset reason, safe-mode entries, min free heap, longest
+  loop gap, poll count / failures, longest poll). The same numbers are logged as one `stats:` line every 10 minutes, so a
+  captured serial log of a full game is enough to review. Noisy `Preferences ... NOT_FOUND` errors are gone: every NVS read
+  checks `isKey()` first.
+
 ## Setting BRIGHTNESS_CAP
-`BRIGHTNESS_CAP` in `include/config.h` is provisional (90, Waveshare's demo value).
+`BRIGHTNESS_CAP` in `include/config.h` is provisional (90, Waveshare's demo value, **not yet measured** with a USB meter).
 1. Put a USB power meter between the 5 V 3 A charger and the POWER port.
 2. Press `w`, then `+` one step at a time, letting the reading settle. Stop **before 2.5 A**.
 3. Take the highest `brightness=<n>` that stayed under 2.5 A with full white, and set
    `BRIGHTNESS_CAP` to it (a bit lower for margin), then update the comment with the measured value.
-   `BRIGHTNESS_DAY` / `BRIGHTNESS_NIGHT` are derived from the cap (40% / 15%).
+   `BRIGHTNESS_DAY` is the cap itself; `BRIGHTNESS_NIGHT` is a fixed 38 (about 15%), so check it is still below the cap.
 4. Rebuild and flash.
 
 ## Layout
@@ -121,6 +152,8 @@ Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=10s heap=1
 - `src/render/` - portable renderer (no Arduino headers): `Frame`, text helpers, screens ported from `render.py`,
   animation decoder (`anim.*`)
 - `src/ota.*` - OTA task: nightly check, manifest, HTTPS download into the other slot with SHA-256, UPDATING progress, rollback gate (Arduino-only)
+- `src/watchdog.*` - task watchdog setup and `WdtBlocking`; `src/health.*` - reset reason, RTC crash record, soak stats (Arduino-only)
+- `src/model/crash_guard.*`, `brightness.*`, `block_guard.h`, `soak_stats.*` - portable safe-mode decision, night dimming + fader, blocked-task supervision, stats formatting (host-tested)
 - `src/model/ota_policy.*`, `src/model/semver.*` - portable OTA logic: manifest validation, should-update decision, schedule window, rollback gate, SemVer 2.0 precedence (host-tested)
 - `src/model/` - relay contract parser (`BillsState`, ArduinoJson), quarter/down-line text helpers, `eastern.*` (pure ET/DST conversion used by screen selection),
   `event_player.*` (which event animation plays, queueing, timeline, persisted-id logic; storage is injected) and `demo.*` (demo steps + sample data)

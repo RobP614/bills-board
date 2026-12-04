@@ -22,9 +22,15 @@ constexpr bool ROTATE_180 = false;
 // full-white must stay < 2.5 A, SPEC section 7. See README "Setting BRIGHTNESS_CAP".
 constexpr uint8_t BRIGHTNESS_CAP = 90;
 
-// Day/night placeholders: 40% / 15% of the cap (SPEC section 7).
-constexpr uint8_t BRIGHTNESS_DAY   = (uint8_t)(BRIGHTNESS_CAP * 40 / 100);
-constexpr uint8_t BRIGHTNESS_NIGHT = (uint8_t)(BRIGHTNESS_CAP * 15 / 100);
+// Day/night brightness (SPEC section 7). Owner decision: day = the cap itself (the SPEC's old 40% would sit
+// well below the provisional cap), night (22:00-07:00 Eastern) = 38 (about 15% of 255). While the relay state is
+// "in" (a live game) the day value is used even at night. The cap is PROVISIONAL until measured with a USB meter.
+constexpr uint8_t BRIGHTNESS_DAY   = BRIGHTNESS_CAP;
+constexpr uint8_t BRIGHTNESS_NIGHT = 38;
+static_assert(BRIGHTNESS_NIGHT <= BRIGHTNESS_DAY, "night must not be brighter than day");
+constexpr int NIGHT_START_HOUR = 22;              // local hour night begins (inclusive)
+constexpr int NIGHT_END_HOUR = 7;                 // local hour night ends (day from 07:00)
+constexpr uint32_t BRIGHTNESS_FADE_MS = 2000;     // day <-> night transition time
 
 // Calibration mode (serial 'w'): full white, steps by CAL_STEP, range CAL_MIN..CAL_MAX.
 // CAL_MAX = BRIGHTNESS_CAP: there is no USB meter yet, so calibration never exceeds the cap.
@@ -79,3 +85,20 @@ constexpr uint32_t OTA_VALIDATE_TIMEOUT_MS = 20UL * 60 * 1000;  // new image mus
 constexpr uint32_t PENDING_VERIFY_BACKOFF_MAX_S = 60;           // while pending verify, /bills retries are at most this far apart
 constexpr int OTA_MAX_ATTEMPTS = 3;               // a version that failed this many installs (rolled back) is skipped
 constexpr uint32_t OTA_STALL_MS = 30000;          // download stalls longer than this: give up (keep running)
+
+// ---- Hardening (Phase 6, SPEC section 7) ----
+// Task watchdog: the Arduino loop task, the relay poll task and the OTA task each must check in within this long,
+// else panic + reset. Blocking network/flash calls (TLS, DNS, flash erase) take the calling task off the watchdog
+// and are supervised by the loop task instead: one that is still blocked after WDT_BLOCKING_MAX_MS is aborted.
+constexpr uint32_t WDT_TIMEOUT_S = 30;
+constexpr uint32_t WDT_BLOCKING_MAX_MS = 75UL * 1000;
+// Crash fallback: this many abnormal resets (panic, watchdogs, brownout) within the window = safe mode
+// (static "BILLS BOARD" screen, no animations; WiFi, polling and OTA keep running).
+// Safe mode ends after SAFE_EXIT_S of uptime without another abnormal reset.
+constexpr int CRASH_LIMIT = 3;
+constexpr uint32_t CRASH_WINDOW_S = 10 * 60;
+constexpr uint32_t SAFE_EXIT_S = 30 * 60;
+// Offline polish: a live game whose last good poll is older than this keeps its screen but blanks the clock.
+constexpr uint32_t LIVE_STALE_MS = 3UL * 60 * 1000;
+// Soak test: compact stats line on serial every 10 minutes (serial `S` prints the full summary).
+constexpr uint32_t STATS_LINE_MS = 10UL * 60 * 1000;

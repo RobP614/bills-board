@@ -80,6 +80,17 @@ void EventPlayer::startEvent(const char *id, AnimId anim, bool mock, uint32_t no
   start(anim, nowMs);
 }
 
+void EventPlayer::skip(const BillsState &s, bool mock) {
+  stop();
+  if (!s.valid || !s.eventId[0] || !s.eventType[0] || animForEvent(s.eventType, s.eventKind) == AnimId::None) return;
+  if (mock) {
+    copyId(mockId_, sizeof mockId_, s.eventId);
+  } else if (!eq(s.eventId, lastId_)) {
+    copyId(lastId_, sizeof lastId_, s.eventId);
+    if (store_) store_->save(lastId_);
+  }
+}
+
 EventDecision EventPlayer::onState(const BillsState &s, uint32_t nowMs, bool mock) {
   if (!s.valid || !s.eventId[0] || !s.eventType[0]) return EventDecision::Ignored;
   const AnimId anim = animForEvent(s.eventType, s.eventKind);

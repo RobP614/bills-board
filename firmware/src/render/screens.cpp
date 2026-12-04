@@ -60,6 +60,16 @@ void screenLive(Frame &f, const BillsState &s, bool downLine) {
   }
 }
 
+void screenLiveStale(Frame &f, const BillsState &s) {
+  if (s.dd[0]) {
+    screenLive(f, s, true);
+    return;
+  }
+  screenLive(f, s, false);
+  f.rect(0, 24, FRAME_W - 1, FRAME_H - 1, COLOR_BLACK);   // wipe the clock line, keep the quarter
+  drawText(f, quarterText(s.q), 1, 24, COLOR_YELLOW);
+}
+
 void screenRedZoneLabel(Frame &f, const BillsState &s) {
   screenLive(f, s, true);
   f.rect(0, 23, 63, 31, COLOR_RED);
@@ -196,6 +206,14 @@ void screenSplash(Frame &f) {
   drawTextCentered(f, "LOADING", 18, COLOR_GRAY);
 }
 
+void screenSafeMode(Frame &f) {
+  f.clear();
+  drawTextCentered(f, "BILLS", 4, COLOR_BLUE);
+  f.rect(0, 15, 31, 16, COLOR_BLUE);
+  f.rect(32, 15, 63, 16, COLOR_RED);
+  drawTextCentered(f, "BOARD", 20, COLOR_WHITE);
+}
+
 void screenUpdating(Frame &f, int pct) {
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
@@ -224,6 +242,8 @@ const char *screenName(ScreenKind k) {
     case ScreenKind::NextGameStatic: return "next_game_static";
     case ScreenKind::WifiSetup: return "wifi_setup";
     case ScreenKind::NoWifi: return "no_wifi";
+    case ScreenKind::SafeMode: return "safe_mode";
+    case ScreenKind::LiveStale: return "live_stale";
   }
   return "?";
 }
@@ -263,11 +283,13 @@ static ScreenKind idleKind(const BillsState &s, const SelectInput &in) {
 
 ScreenKind chooseScreen(const BillsState &s, const SelectInput &in) {
   if (in.portalOpen) return ScreenKind::WifiSetup;
+  if (in.safeMode) return ScreenKind::SafeMode;
   if (in.offlineLong) return ScreenKind::NoWifi;
   if (!s.valid) return ScreenKind::Splash;
   switch (s.state) {
     case GameState::In:
       if (!strcmp(s.q, "HALF")) return ScreenKind::Halftime;
+      if (in.liveStale) return ScreenKind::LiveStale;
       if (s.redzone) {
         if (in.phaseMs % (RED_ZONE_LABEL_MS + RED_ZONE_DOWN_MS) < RED_ZONE_LABEL_MS) return ScreenKind::LiveRedZone;
         return s.dd[0] ? ScreenKind::LiveDown : ScreenKind::Live;
@@ -308,5 +330,7 @@ void renderScreen(Frame &f, ScreenKind k, const BillsState &s, const SelectInput
     case ScreenKind::NextGameStatic: screenNextGameStatic(f, s); break;
     case ScreenKind::WifiSetup: screenWifiSetup(f); break;
     case ScreenKind::NoWifi: screenNoWifi(f); break;
+    case ScreenKind::SafeMode: screenSafeMode(f); break;
+    case ScreenKind::LiveStale: screenLiveStale(f, s); break;
   }
 }

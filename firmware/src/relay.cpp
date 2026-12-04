@@ -9,6 +9,7 @@
 #include "net.h"
 #include "model/ota_policy.h"
 #include "ota.h"
+#include "watchdog.h"
 
 static SemaphoreHandle_t mtx = nullptr;
 static BillsState latest;           // guarded by mtx
@@ -27,6 +28,7 @@ struct Lock {
 
 // One HTTPS GET. Returns the HTTP status (200 = ok) or a negative HTTPClient error.
 static int fetch(const String &url, bool insecure, String &body) {
+  WdtBlocking blocking(WDT_SLOT_POLL);   // DNS + TLS + HTTP can outlast the 30 s feed interval: supervised instead
   NetworkClientSecure client;
   if (insecure) {
     // Only used to bootstrap the clock from the relay's `ts` when NTP is blocked (certificates cannot
@@ -68,7 +70,7 @@ static void logPoll(const char *what, int code, const BillsState *s, int backoff
   }
 }
 
-static void doPoll() {
+static void doPollInner() {
   String body;
   int code = fetch(urlWith(nullptr), false, body);
   BillsState s;
@@ -95,6 +97,7 @@ static void doPoll() {
   {
     Lock l;
     fails = ++status.fails;
+    status.failsTotal++;
     status.lastOk = false;
     status.lastHttp = code == HTTP_CODE_OK ? -102 : code;   // -102: 200 but unparsable body
     status.polls++;
@@ -115,6 +118,14 @@ static void doPoll() {
       Serial.println("poll: clock bootstrapped from relay ts (insecure fetch, body discarded)");
     }
   }
+}
+
+static void doPoll() {
+  const uint32_t t0 = millis();
+  doPollInner();
+  const uint32_t dur = millis() - t0;
+  Lock l;
+  if (dur > status.longestPollMs) status.longestPollMs = dur;
 }
 
 static bool validMockName(const char *n) {
@@ -147,7 +158,9 @@ static void doList() {
 }
 
 static void pollTask(void *) {
+  wdtSubscribeSelf();
   for (;;) {
+    wdtFeed();
     vTaskDelay(pdMS_TO_TICKS(100));
     const uint32_t now = millis();
     {

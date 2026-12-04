@@ -54,6 +54,9 @@ class EventPlayer {
   // Feed the latest state (every loop is fine: unchanged ids are ignored). `mock` = the state comes from a
   // `m <name>` fixture (plays, but is never persisted).
   EventDecision onState(const BillsState &s, uint32_t nowMs, bool mock);
+  // Safe mode: mark the state's event as handled WITHOUT playing it (persisted like a played one for a real
+  // event), and drop anything playing or queued, so a stale animation never replays when safe mode ends.
+  void skip(const BillsState &s, bool mock);
   // Serial `a <type>` / demo: start now, replacing anything playing; never persisted, no dedupe, drops the queue.
   void playDirect(AnimId id, uint32_t nowMs);
   // Leaving mock mode: forget the mock's event id.

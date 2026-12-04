@@ -283,6 +283,17 @@ def no_wifi():
     return cv
 
 
+def safe_mode():
+    """Crash fallback (SPEC section 7): static "BILLS" / "BOARD", no clock, no animation. Same bold style as the
+    off-season screen: BILLS blue, a 2-px blue/red divider, BOARD white."""
+    cv = Canvas()
+    ctext(cv, "BILLS", 4, BLUE, B8)
+    cv.rect(0, 15, 31, 16, BLUE)
+    cv.rect(32, 15, 63, 16, RED)
+    ctext(cv, "BOARD", 20, WHT, B8)
+    return cv
+
+
 def updating(pct=50):
     """OTA download: title bar, percent (B12, no % glyph), 4-px progress bar (60 px wide, x2-61, y25-28)."""
     cv = Canvas()
@@ -513,6 +524,7 @@ if __name__ == "__main__":
         ("gameday", gameday()),
         ("wifi_setup", wifi_setup()),
         ("no_wifi", no_wifi()),
+        ("safe_mode", safe_mode()),
         ("updating_50", updating(50)),
     ]
     for n, cv in stills:

@@ -11,6 +11,8 @@ struct RelayStatus {
   int lastHttp = 0;            // HTTP status, or a negative HTTPClient error
   int fails = 0;               // consecutive failures
   uint32_t polls = 0;
+  uint32_t failsTotal = 0;     // failed polls since boot (soak stats)
+  uint32_t longestPollMs = 0;  // longest single poll (fetch + parse, incl. a clock-bootstrap retry)
   uint32_t lastGoodMs = 0;     // millis() of the last good poll (0 = never)
   uint32_t nextPollInMs = 0;
   bool mock = false;           // a ?mock= fixture is being shown

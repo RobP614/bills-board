@@ -105,6 +105,7 @@ Fonts are in `tools/mockups/font_big.py`: **B8** 5x8 text (I is 4 wide, M/W 7, N
 | WiFi setup | no saved WiFi / portal open: blue bar "JOIN WIFI", then SSID in yellow on two lines "BILLS-" / "BOARD" (one line is 63 px: no margin) | wifi_setup.png |
 | OTA update | while a firmware download is streaming into the other slot (`UPDATING`, then reboot) | updating_50.png (title bar "UPDATING", B12 percent yellow y11-22, 4-px progress bar x2-61 y25-28, green on dark gray) |
 | No internet | offline > 2 min (keep last screen until then): "NO" / "INTERNET" amber, "RETRYING" gray | no_wifi.png |
+| Safe mode | crash fallback (section 7): static "BILLS" (blue) / 2-px blue-red divider / "BOARD" (white), no clock, no animation | safe_mode.png |
 
 **Opponent text:** the relay sends `opp.abbr` ("NE"). `next.opp` is a long string ("AT PATRIOTS"); the
 firmware builds "AT <ABBR>" / "VS <ABBR>" from `next` (AT/VS) + `opp.abbr` when the name will not fit.
@@ -134,7 +135,11 @@ each channel by 0.35; abbreviations stay full-brightness white), which keeps the
 - **Library:** ESP32-HUB75-MatrixPanel-DMA (supports ESP32-S3; double-buffer for flicker-free animation).
 - **WiFi:** WiFiManager captive portal, SSID `BILLS-BOARD`, shows wifi_setup screen. Hold **BOOT 5 s** → clear WiFi + reboot to portal.
 - **Time:** NTP, TZ `EST5EDT,M3.2.0,M11.1.0`; fallback to relay `ts`.
-- **Brightness:** day 40%, night (10 PM–7 AM) 15%, never above a cap that keeps worst-case full-screen flash < 2.5 A (measure with a USB meter; document the value).
+- **Brightness:** `BRIGHTNESS_CAP` = 90 (of 255, **provisional**: Waveshare's demo value, to be replaced by the value measured
+  with a USB meter so worst-case full-white stays < 2.5 A). **Day = the cap (90)** (owner decision: the old "40%" would sit well
+  below the provisional cap); **night (22:00-07:00 Eastern) = 38** (about 15% of 255). Exception: while the relay state is
+  `in` (a live game) the day value is used even at night. Changes fade over ~2 s. Never above the cap. If the clock is not
+  known yet the day value is used. Serial `+` / `-` pauses automatic dimming until `x`.
 - **Polling:** obey `poll`; 5 s HTTP timeout; exponential backoff on errors; keep last good data.
 - **OTA:** nightly at 03:00 Eastern + a random 0-45 min (once per night; failed checks retry every 10 min until
   04:30 ET, then give up for the night): fetch the manifest, and only if `version` is newer (SemVer), `sha256` is 64 hex and `url` is https, force a `/bills` poll and, only if it succeeded
@@ -153,7 +158,21 @@ each channel by 0.35; abbreviations stay full-brightness white), which keeps the
 - **Partitions:** `firmware/partitions_32mb.csv`: nvs 20 KB at 0x9000 and otadata at 0xE000 (the old
   offsets, so WiFi credentials survive the one-time USB flash), two 8 MB OTA slots (64 KB aligned), 64 KB coredump,
   ~15.9 MB data partition.
-- **Watchdog** enabled; on repeated crashes fall back to a safe "BILLS BOARD" idle screen and keep retrying.
+- **Watchdog:** the ESP-IDF task watchdog (30 s, panic + reset) covers the Arduino loop task, the relay poll task and the
+  OTA task. A task inside a long blocking network/flash call (TLS handshake, DNS, flash erase) leaves the watchdog for that call
+  and is supervised by the loop task instead: still blocked after 75 s = abort (a panic reset). The OTA download loop feeds the
+  watchdog on every chunk. The rollback gate is unchanged (a reset before validation still reverts the image).
+- **Crash fallback (safe mode):** at boot the reset reason is logged and abnormal resets (panic, interrupt/task/other watchdog,
+  brownout) are counted in RTC memory (survives a reset, not a power loss) on an accumulated-uptime axis. **3 abnormal resets
+  within 10 minutes** = safe mode: a static bold "BILLS" / "BOARD" screen (`safe_mode.png`), no animations or demo, but WiFi
+  setup, WiFi, polling and OTA checks keep running so a fixed release can still arrive. It ends after **30 minutes of uptime
+  without another crash** (a crash while in safe mode restarts the 30 minutes). A power-on or RESET-button reset, or a new
+  firmware version, clears the history. A brownout counts and also logs `BROWNOUT — power supply or brightness too high`.
+- **Offline:** the last screen stays; after 2 minutes of WiFi down or failed polls the NO INTERNET screen shows. A live game
+  (`in`) with no good poll for more than 3 minutes keeps its screen but shows the down line instead of the clock line (no
+  frozen clock).
+- **Soak stats:** serial `S` prints min free heap, longest loop gap, poll count / failures, longest poll, reset reason, safe-mode
+  entries and uptime; a compact stats line is also logged every 10 minutes.
 - **Demo mode:** compile flag or serial command to cycle every screen/animation with fixture data.
 
 ## 8. Testing
