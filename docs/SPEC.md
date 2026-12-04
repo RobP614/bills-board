@@ -69,8 +69,17 @@ after a reboot.
 if a cached body exists. Endpoint `/bills?mock=<fixture>` returns a fixture (dev only, for testing screens).
 
 **OTA manifest — `GET /firmware/:channel.json`** (`beta` | `stable`):
-`{ "version": "1.2.0", "url": "https://github.com/<user>/bills-board/releases/download/v1.2.0/firmware.bin", "sha256": "…" }`
-Public repo assets keep this tokenless. The board's channel is set at build time (dev unit = beta).
+`{ "version": "0.2.0", "url": "https://github.com/RobP614/bills-board/releases/download/v0.2.0/firmware-stable.bin", "sha256": "<64 hex>" }`
+The manifests are **written by CI**, not by hand: the release workflow (on a `v*` tag) uploads `beta.json` and
+`stable.json` to a fixed GitHub release tagged `channels` (never deleted; a non-latest prerelease). `beta.json` is
+updated on **every** tag (so the beta/dev board also receives stable releases) and points at `firmware-beta.bin`;
+`stable.json` is updated only for non-prerelease tags and points at `firmware-stable.bin`. The relay fetches
+`https://github.com/<FW_REPO>/releases/download/channels/<channel>.json` (follows redirects, `cf.cacheTtl` 300),
+validates the shape (semver `version`, https `url` on github.com, 64-hex `sha256`) and returns it with
+`cache-control: max-age=300`. On any failure or invalid body it never 5xxs: it falls back to a manifest built from the
+`FW_*` vars in `wrangler.toml` (version from `FW_<CHANNEL>_VERSION`, empty sha, which the board rejects). Public repo
+assets keep this tokenless. The board's channel is set at build time (dev unit = beta, mom = stable). Version
+precedence is SemVer 2.0 (`0.2.0-beta.1` < `0.2.0-beta.2` < `0.2.0`).
 
 ## 5. Screens (match `assets/mockups/raw/*` exactly)
 **Bold style (owner decision, tested on the real panel):** nothing is a single pixel. Every lit stroke or
@@ -94,6 +103,7 @@ Fonts are in `tools/mockups/font_big.py`: **B8** 5x8 text (I is 4 wide, M/W 7, N
 | Safety animation | event `SAFETY`, plays once, ~2.5 s: flashing "SAFETY" headline, then "+2" (B12 at 2x), 2x2 confetti, no goalposts | safety.gif |
 | Takeaway wording | event `TAKEAWAY`, kind line (yellow, B8) under the TURNOVER bar by `event.kind`: `INT` -> "PICKED OFF", `FUMBLE` -> "FUMBLE", missing/unknown -> "TAKEAWAY"; then "BILLS BALL" | takeaway.gif (PICKED OFF), takeaway_fumble.gif, takeaway_generic.gif |
 | WiFi setup | no saved WiFi / portal open: blue bar "JOIN WIFI", then SSID in yellow on two lines "BILLS-" / "BOARD" (one line is 63 px: no margin) | wifi_setup.png |
+| OTA update | while a firmware download is streaming into the other slot (`UPDATING`, then reboot) | updating_50.png (title bar "UPDATING", B12 percent yellow y11-22, 4-px progress bar x2-61 y25-28, green on dark gray) |
 | No internet | offline > 2 min (keep last screen until then): "NO" / "INTERNET" amber, "RETRYING" gray | no_wifi.png |
 
 **Opponent text:** the relay sends `opp.abbr` ("NE"). `next.opp` is a long string ("AT PATRIOTS"); the
@@ -126,8 +136,21 @@ each channel by 0.35; abbreviations stay full-brightness white), which keeps the
 - **Time:** NTP, TZ `EST5EDT,M3.2.0,M11.1.0`; fallback to relay `ts`.
 - **Brightness:** day 40%, night (10 PM–7 AM) 15%, never above a cap that keeps worst-case full-screen flash < 2.5 A (measure with a USB meter; document the value).
 - **Polling:** obey `poll`; 5 s HTTP timeout; exponential backoff on errors; keep last good data.
-- **OTA:** nightly ~3 AM (+ random minutes) fetch manifest → if newer, HTTPS download, verify sha256, flash to the other OTA slot, reboot. Use rollback: mark the new image valid only after it boots, draws a screen and gets one good `/bills`; otherwise auto-revert.
-- **Partitions:** custom table for 32 MB flash with two large OTA slots.
+- **OTA:** nightly at 03:00 Eastern + a random 0-45 min (once per night; a board that was offline still checks until
+  07:00): fetch the manifest, and only if `version` is newer (SemVer), `sha256` is 64 hex and `url` is https, download
+  over HTTPS (core CA bundle, following the GitHub CDN redirect), stream into the other OTA slot while computing
+  SHA-256, compare with the manifest **before** the slot is made bootable (mismatch: abort, keep running), then
+  reboot. The screen shows UPDATING with a progress bar while it downloads. No update while a game is `in` or within
+  3 h before kickoff (retry next night); a version that already failed validation on this board is not retried.
+  Serial `u` checks now (same guards), `u!` forces, `v` prints version/channel/partition/OTA state.
+- **Rollback:** the bootloader has app rollback enabled: a new image boots as *pending verify* and is reverted if it
+  resets before being validated. The app validates itself only after it has drawn a screen **and** received one good
+  `/bills` (HTTP 200, parsed); if that has not happened 5 minutes after boot it marks itself invalid and reboots into
+  the previous slot. Build flag `-DBB_FAIL_VALIDATION=1` makes an image never validate (CI tag containing `-bad`),
+  used to test rollback.
+- **Partitions:** `firmware/partitions_32mb.csv`: nvs 20 KB at 0x9000 and otadata at 0xE000 (the old
+  offsets, so WiFi credentials survive the one-time USB flash), two 8 MB OTA slots (64 KB aligned), 64 KB coredump,
+  ~15.9 MB data partition.
 - **Watchdog** enabled; on repeated crashes fall back to a safe "BILLS BOARD" idle screen and keep retrying.
 - **Demo mode:** compile flag or serial command to cycle every screen/animation with fixture data.
 

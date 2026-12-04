@@ -283,6 +283,18 @@ def no_wifi():
     return cv
 
 
+def updating(pct=50):
+    """OTA download: title bar, percent (B12, no % glyph), 4-px progress bar (60 px wide, x2-61, y25-28)."""
+    cv = Canvas()
+    title_bar(cv, "UPDATING")
+    ctext(cv, str(pct), 11, YEL, B12)
+    cv.rect(2, 25, 61, 28, DGRY)
+    n = pct * 60 // 100
+    if n:
+        cv.rect(2, 25, 2 + n - 1, 28, GRN)
+    return cv
+
+
 # ------------------------------------------------------------- animations
 def stripes(phase, w=4):
     cv = Canvas()
@@ -501,6 +513,7 @@ if __name__ == "__main__":
         ("gameday", gameday()),
         ("wifi_setup", wifi_setup()),
         ("no_wifi", no_wifi()),
+        ("updating_50", updating(50)),
     ]
     for n, cv in stills:
         save_still(n, cv)

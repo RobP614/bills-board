@@ -241,19 +241,133 @@ describe("GET /bills?mock=", () => {
 });
 
 describe("GET /firmware/:channel.json", () => {
-  it("beta and stable manifests", async () => {
-    for (const ch of ["beta", "stable"]) {
-      const res = await get(`/firmware/${ch}.json`);
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({
-        version: "0.0.0",
-        url: "https://github.com/RobP614/bills-board/releases/download/v0.0.0/firmware.bin",
-        sha256: "",
-      });
+  const SHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const channelUrl = (ch: string, repo = "RobP614/bills-board") =>
+    `https://github.com/${repo}/releases/download/channels/${ch}.json`;
+  const manifest = (over: Record<string, unknown> = {}) => ({
+    version: "0.2.0-beta.1",
+    url: "https://github.com/RobP614/bills-board/releases/download/v0.2.0-beta.1/firmware-beta.bin",
+    sha256: SHA,
+    ...over,
+  });
+  const FALLBACK = {
+    version: "0.0.0",
+    url: "https://github.com/RobP614/bills-board/releases/download/v0.0.0/firmware.bin",
+    sha256: "",
+  };
+
+  /** Stubs fetch for the channels release; `respond` gets the URL and returns the upstream Response (or throws). */
+  function stubChannels(respond: (url: string) => Response | Promise<Response>) {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        calls.push({ url, init });
+        return Promise.resolve(respond(url));
+      }),
+    );
+    return calls;
+  }
+
+  it("serves the manifest CI wrote to the channels release (success)", async () => {
+    const calls = stubChannels((url) =>
+      url === channelUrl("beta") ? Response.json(manifest()) : new Response("nope", { status: 404 }),
+    );
+    const res = await get("/firmware/beta.json");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("max-age=300");
+    expect(res.headers.get("x-relay-cache")).toBe("channels");
+    expect(await res.json()).toEqual(manifest());
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init?.redirect).toBe("follow");
+    expect((calls[0].init as { cf?: { cacheTtl?: number } }).cf?.cacheTtl).toBe(300);
+  });
+
+  it("stable reads stable.json; the channels repo comes from FW_REPO; sha is lowercased; extra fields dropped", async () => {
+    const upper = SHA.toUpperCase();
+    const body = { ...manifest({ version: "1.2.0", url: "https://github.com/me/repo/releases/download/v1.2.0/firmware-stable.bin", sha256: upper }), note: "x" };
+    const calls = stubChannels((url) => (url === channelUrl("stable", "me/repo") ? Response.json(body) : new Response("", { status: 404 })));
+    const res = await get("/firmware/stable.json", { ...env, FW_REPO: "me/repo" });
+    expect(calls[0].url).toBe(channelUrl("stable", "me/repo"));
+    expect(await res.json()).toEqual({
+      version: "1.2.0",
+      url: "https://github.com/me/repo/releases/download/v1.2.0/firmware-stable.bin",
+      sha256: SHA,
+    });
+  });
+
+  it("upstream 404 -> vars-based fallback (200)", async () => {
+    stubChannels(() => new Response("Not Found", { status: 404 }));
+    const res = await get("/firmware/beta.json");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("x-relay-cache")).toBe("fallback");
+    expect(await res.json()).toEqual(FALLBACK);
+  });
+
+  it("upstream 500 / fetch throws / timeout -> fallback, never 5xx", async () => {
+    stubChannels(() => new Response("boom", { status: 502 }));
+    expect(await (await get("/firmware/stable.json")).json()).toEqual(FALLBACK);
+    stubChannels(() => {
+      throw new Error("network down");
+    });
+    const res = await get("/firmware/stable.json");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(FALLBACK);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_u: unknown, init?: RequestInit) =>
+          new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))),
+      ),
+    );
+    const ctx = createExecutionContext();
+    const pending = worker.fetch(new Request("https://relay.test/firmware/beta.json"), env, ctx);
+    await vi.advanceTimersByTimeAsync(5000);
+    const slow = await pending;
+    expect(slow.status).toBe(200);
+    expect(await slow.json()).toEqual(FALLBACK);
+  });
+
+  it("invalid JSON -> fallback", async () => {
+    stubChannels(() => new Response("<html>not json", { status: 200 }));
+    expect(await (await get("/firmware/beta.json")).json()).toEqual(FALLBACK);
+    stubChannels(() => new Response("null", { status: 200 }));
+    expect(await (await get("/firmware/beta.json")).json()).toEqual(FALLBACK);
+    stubChannels(() => new Response("[1,2]", { status: 200 }));
+    expect(await (await get("/firmware/beta.json")).json()).toEqual(FALLBACK);
+  });
+
+  it("invalid sha256 -> fallback", async () => {
+    for (const sha256 of ["", "abc", SHA + "a", "g" + SHA.slice(1), 123, null]) {
+      stubChannels(() => Response.json(manifest({ sha256 })));
+      expect(await (await get("/firmware/beta.json")).json()).toEqual(FALLBACK);
     }
   });
 
-  it("reflects vars", async () => {
+  it("invalid version / url -> fallback", async () => {
+    const bad: Record<string, unknown>[] = [
+      { version: "v0.2.0" },
+      { version: "0.2" },
+      { version: 2 },
+      { url: "http://github.com/RobP614/bills-board/releases/download/v1/firmware.bin" },
+      { url: "https://evil.example/firmware.bin" },
+      { url: "https://github.com.evil.example/firmware.bin" },
+      { url: "not a url" },
+      { url: 5 },
+    ];
+    for (const over of bad) {
+      stubChannels(() => Response.json(manifest(over)));
+      expect(await (await get("/firmware/beta.json")).json(), JSON.stringify(over)).toEqual(FALLBACK);
+    }
+    stubChannels(() => Response.json({ version: "0.2.0" })); // missing fields
+    expect(await (await get("/firmware/beta.json")).json()).toEqual(FALLBACK);
+  });
+
+  it("fallback reflects the vars", async () => {
+    stubChannels(() => new Response("", { status: 404 }));
     const e = { ...env, FW_BETA_VERSION: "1.2.0", FW_BETA_SHA256: "abc", FW_REPO: "me/repo" };
     expect(await (await get("/firmware/beta.json", e)).json()).toEqual({
       version: "1.2.0",
@@ -262,9 +376,11 @@ describe("GET /firmware/:channel.json", () => {
     });
   });
 
-  it("unknown channel -> 404", async () => {
+  it("unknown channel -> 404 (no upstream call)", async () => {
+    const calls = stubChannels(() => Response.json(manifest()));
     expect((await get("/firmware/nope.json")).status).toBe(404);
     expect((await get("/firmware/beta")).status).toBe(404);
+    expect(calls).toHaveLength(0);
   });
 });
 

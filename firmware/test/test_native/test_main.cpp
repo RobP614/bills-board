@@ -1,4 +1,5 @@
 // Host tests: pixel-exact screens vs assets/mockups/raw, relay JSON parser, text helpers.
+#include <initializer_list>
 #include <stdio.h>
 #include <string.h>
 #include <unity.h>
@@ -13,6 +14,8 @@
 #include "model/demo.h"
 #include "model/eastern.h"
 #include "model/event_player.h"
+#include "model/ota_policy.h"
+#include "model/semver.h"
 #include "render/anim.h"
 #include "render/frame.h"
 #include "render/screens.h"
@@ -1181,6 +1184,382 @@ static void test_demo_covers_everything_and_renders() {
   }
 }
 
+// ------------------------------------------------------------------ Phase 5: OTA
+static void test_updating_screen() {
+  Frame f;
+  screenUpdating(f, 50);
+  assertFrameEquals(EXPECTED_updating_50, f, "updating_50");
+  // bar: 4 px tall, 60 px wide track; fill grows with pct and never leaves the track
+  for (int pct : {0, 1, 100, -5, 250}) {
+    screenUpdating(f, pct);
+    const int p = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
+    int green = 0;
+    for (int x = 2; x <= 61; x++)
+      if (f.get(x, 25) == COLOR_GREEN) green++;
+    TEST_ASSERT_EQUAL(p * 60 / 100, green);
+    TEST_ASSERT_EQUAL_HEX32(0, f.get(1, 26));    // nothing outside the track
+    TEST_ASSERT_EQUAL_HEX32(0, f.get(62, 26));
+    TEST_ASSERT_EQUAL_HEX32(0, f.get(30, 24));
+    TEST_ASSERT_EQUAL_HEX32(0, f.get(30, 29));
+  }
+}
+
+static bool semver(const char *s, SemVer *out = nullptr) {
+  SemVer v;
+  const bool ok = semverParse(s, v);
+  if (out) *out = v;
+  return ok;
+}
+
+static void test_semver_parse() {
+  SemVer v;
+  TEST_ASSERT_TRUE(semver("1.2.3", &v));
+  TEST_ASSERT_EQUAL_UINT32(1, v.major);
+  TEST_ASSERT_EQUAL_UINT32(2, v.minor);
+  TEST_ASSERT_EQUAL_UINT32(3, v.patch);
+  TEST_ASSERT_EQUAL_STRING("", v.pre);
+  TEST_ASSERT_TRUE(semver("0.2.0-beta.1", &v));
+  TEST_ASSERT_EQUAL_STRING("beta.1", v.pre);
+  TEST_ASSERT_TRUE(semver("0.3.0-bad.1"));
+  TEST_ASSERT_TRUE(semver("1.0.0-rc.1+build.5", &v));   // build metadata is accepted and ignored
+  TEST_ASSERT_EQUAL_STRING("rc.1", v.pre);
+  TEST_ASSERT_TRUE(semver("1.0.0+001"));
+  TEST_ASSERT_TRUE(semver("0.2.0-beta.1-bad"));
+  TEST_ASSERT_TRUE(semver("0.2.0-0"));
+  const char *bad[] = {"",        "1",        "1.2",        "1.2.3.4",     "v1.2.3",     "01.2.3",  "1.02.3",
+                       "1.2.03",  "1.2.3-",   "1.2.3-.a",   "1.2.3-a..b",  "1.2.3-01",   "1.2.3+",  "1.2.3-a_b",
+                       "1.2.x",   " 1.2.3",   "1.2.3 ",     "1.2.3-a.",    "-1.2.3",     "1.2.-3",  "9999999999.0.0"};
+  for (const char *b : bad) TEST_ASSERT_FALSE_MESSAGE(semver(b), b);
+  TEST_ASSERT_FALSE(semverParse(nullptr, v));
+  // a failed parse leaves the output untouched
+  SemVer keep;
+  keep.major = 7;
+  TEST_ASSERT_FALSE(semverParse("nope", keep));
+  TEST_ASSERT_EQUAL_UINT32(7, keep.major);
+}
+
+static int cmpStr(const char *a, const char *b) {
+  SemVer x, y;
+  TEST_ASSERT_TRUE_MESSAGE(semverParse(a, x), a);
+  TEST_ASSERT_TRUE_MESSAGE(semverParse(b, y), b);
+  const int c = semverCompare(x, y);
+  return c < 0 ? -1 : (c > 0 ? 1 : 0);
+}
+
+static void test_semver_precedence() {
+  // SemVer 2.0 section 11 example chain, each strictly lower than the next.
+  const char *chain[] = {"1.0.0-alpha",   "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta",
+                         "1.0.0-beta.2",  "1.0.0-beta.11", "1.0.0-rc.1",       "1.0.0",
+                         "1.0.1",         "1.1.0",         "2.0.0"};
+  const int n = sizeof chain / sizeof chain[0];
+  for (int i = 0; i < n; i++)
+    for (int j = 0; j < n; j++) TEST_ASSERT_EQUAL_MESSAGE(i < j ? -1 : (i > j ? 1 : 0), cmpStr(chain[i], chain[j]), chain[i]);
+  // the cases from the brief
+  TEST_ASSERT_EQUAL(-1, cmpStr("0.2.0-beta.1", "0.2.0-beta.2"));
+  TEST_ASSERT_EQUAL(-1, cmpStr("0.2.0-beta.2", "0.2.0"));
+  TEST_ASSERT_EQUAL(1, cmpStr("0.2.0", "0.2.0-beta.9"));
+  TEST_ASSERT_EQUAL(-1, cmpStr("0.2.0-beta.9", "0.2.0-beta.10"));   // numeric, not lexical
+  TEST_ASSERT_EQUAL(-1, cmpStr("0.1.1", "0.1.10"));
+  TEST_ASSERT_EQUAL(-1, cmpStr("0.9.0", "0.10.0"));
+  TEST_ASSERT_EQUAL(1, cmpStr("10.0.0", "9.99.99"));
+  TEST_ASSERT_EQUAL(0, cmpStr("1.0.0+a", "1.0.0+b"));               // build metadata ignored
+  TEST_ASSERT_EQUAL(-1, cmpStr("1.0.0-1", "1.0.0-a"));              // numeric < alphanumeric
+  TEST_ASSERT_EQUAL(-1, cmpStr("1.0.0-a", "1.0.0-a.1"));            // shorter is lower
+  TEST_ASSERT_EQUAL(-1, cmpStr("1.0.0-9", "1.0.0-10"));
+  TEST_ASSERT_EQUAL(-1, cmpStr("1.0.0-a-b", "1.0.0-a-c"));
+  // a "-bad" tag above the running version still compares by the normal rules
+  TEST_ASSERT_TRUE(semverIsNewer("0.3.0-bad.1", "0.2.0"));
+  TEST_ASSERT_FALSE(semverIsNewer("0.2.0-bad.1", "0.2.0"));
+}
+
+static void test_semver_is_newer() {
+  TEST_ASSERT_TRUE(semverIsNewer("0.1.2", "0.1.1"));
+  TEST_ASSERT_FALSE(semverIsNewer("0.1.1", "0.1.1"));
+  TEST_ASSERT_FALSE(semverIsNewer("0.1.0", "0.1.1"));
+  TEST_ASSERT_TRUE(semverIsNewer("0.2.0-beta.1", "0.1.1"));
+  TEST_ASSERT_FALSE(semverIsNewer("0.2.0-beta.1", "0.2.0"));   // a beta never replaces its own release
+  TEST_ASSERT_FALSE(semverIsNewer("garbage", "0.1.1"));         // invalid on either side: never update
+  TEST_ASSERT_FALSE(semverIsNewer("0.2.0", "garbage"));
+  TEST_ASSERT_FALSE(semverIsNewer(nullptr, "0.1.1"));
+}
+
+static const char *GOOD_SHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+static ManifestError manifestOf(const char *json, OtaManifest *m = nullptr) {
+  OtaManifest tmp;
+  return parseOtaManifest(json, strlen(json), m ? *m : tmp);
+}
+
+static void test_manifest_validation() {
+  char json[600];
+  OtaManifest m;
+  snprintf(json, sizeof json,
+           "{\"version\":\"0.2.0-beta.1\",\"url\":\"https://github.com/RobP614/bills-board/releases/download/"
+           "v0.2.0-beta.1/firmware-beta.bin\",\"sha256\":\"%s\"}",
+           GOOD_SHA);
+  TEST_ASSERT_EQUAL(ManifestError::None, manifestOf(json, &m));
+  TEST_ASSERT_EQUAL_STRING("0.2.0-beta.1", m.version);
+  TEST_ASSERT_EQUAL_STRING("https://github.com/RobP614/bills-board/releases/download/v0.2.0-beta.1/firmware-beta.bin", m.url);
+  TEST_ASSERT_EQUAL_STRING(GOOD_SHA, m.sha256);
+
+  // uppercase hex is accepted and normalised; unknown extra fields are ignored
+  snprintf(json, sizeof json, "{\"version\":\"1.0.0\",\"url\":\"https://x.example/f.bin\",\"sha256\":\"%s\",\"extra\":1}",
+           "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF");
+  TEST_ASSERT_EQUAL(ManifestError::None, manifestOf(json, &m));
+  TEST_ASSERT_EQUAL_STRING(GOOD_SHA, m.sha256);
+
+  const char *fmt = "{\"version\":%s,\"url\":%s,\"sha256\":%s}";
+  char sha[80], v[80], u[80];
+  snprintf(sha, sizeof sha, "\"%s\"", GOOD_SHA);
+  auto build = [&](const char *ver, const char *url, const char *shaField) {
+    snprintf(json, sizeof json, fmt, ver, url, shaField);
+    return manifestOf(json);
+  };
+  snprintf(v, sizeof v, "\"1.0.0\"");
+  snprintf(u, sizeof u, "\"https://x.example/f.bin\"");
+  TEST_ASSERT_EQUAL(ManifestError::None, build(v, u, sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadVersion, build("\"v1.0.0\"", u, sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadVersion, build("\"1.0\"", u, sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadVersion, build("1", u, sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadVersion, build("null", u, sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadUrl, build(v, "\"http://x.example/f.bin\"", sha));    // https only
+  TEST_ASSERT_EQUAL(ManifestError::BadUrl, build(v, "\"ftp://x.example/f.bin\"", sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadUrl, build(v, "\"https://\"", sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadUrl, build(v, "\"https:///f.bin\"", sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadUrl, build(v, "\"https://x.example/a b\"", sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadUrl, build(v, "\"\"", sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadUrl, build(v, "null", sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadSha, build(v, u, "\"\""));
+  TEST_ASSERT_EQUAL(ManifestError::BadSha, build(v, u, "\"abc\""));
+  snprintf(sha, sizeof sha, "\"%sa\"", GOOD_SHA);   // 65 chars
+  TEST_ASSERT_EQUAL(ManifestError::BadSha, build(v, u, sha));
+  snprintf(sha, sizeof sha, "\"g%s\"", GOOD_SHA + 1);   // not hex
+  TEST_ASSERT_EQUAL(ManifestError::BadSha, build(v, u, sha));
+  TEST_ASSERT_EQUAL(ManifestError::BadSha, build(v, u, "null"));
+
+  // too-long url
+  static char longUrl[400];
+  strcpy(longUrl, "https://x.example/");
+  memset(longUrl + strlen(longUrl), 'a', 300);
+  longUrl[18 + 300] = 0;
+  char big[900];
+  snprintf(big, sizeof big, "{\"version\":\"1.0.0\",\"url\":\"%s\",\"sha256\":\"%s\"}", longUrl, GOOD_SHA);
+  TEST_ASSERT_EQUAL(ManifestError::BadUrl, manifestOf(big));
+
+  TEST_ASSERT_EQUAL(ManifestError::BadJson, manifestOf(""));
+  TEST_ASSERT_EQUAL(ManifestError::BadJson, manifestOf("<html>not json"));
+  TEST_ASSERT_EQUAL(ManifestError::BadJson, manifestOf("[1,2]"));
+  TEST_ASSERT_EQUAL(ManifestError::BadJson, manifestOf("{\"version\":"));
+  TEST_ASSERT_EQUAL(ManifestError::BadVersion, manifestOf("{}"));   // missing fields
+
+  // a failed parse never writes the output
+  OtaManifest keep;
+  strcpy(keep.version, "keep");
+  TEST_ASSERT_NOT_EQUAL(ManifestError::None, parseOtaManifest("{}", 2, keep));
+  TEST_ASSERT_EQUAL_STRING("keep", keep.version);
+}
+
+static OtaManifest manifestVer(const char *version) {
+  OtaManifest m;
+  strcpy(m.version, version);
+  strcpy(m.url, "https://x.example/f.bin");
+  strcpy(m.sha256, GOOD_SHA);
+  return m;
+}
+
+static const int64_t T0 = 1796590000;   // an arbitrary "now"
+
+static OtaContext idleCtx() {
+  OtaContext c;
+  c.currentVersion = "0.1.1";
+  c.haveState = true;
+  c.state = GameState::Pre;
+  c.nextKickoff = T0 + 2 * 86400;
+  c.now = T0;
+  return c;
+}
+
+static void test_ota_decide() {
+  const OtaManifest newer = manifestVer("0.2.0");
+  OtaContext c = idleCtx();
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecide(manifestVer("0.1.1"), c));
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecide(manifestVer("0.1.0"), c));
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecide(manifestVer("0.1.1-beta.3"), c));
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(manifestVer("0.2.0-beta.1"), c));
+  c.currentVersion = "0.2.0-beta.1";
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(manifestVer("0.2.0-beta.2"), c));
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(manifestVer("0.2.0"), c));   // beta board takes the stable release
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecide(manifestVer("0.2.0-beta.1"), c));
+  c.currentVersion = "garbage";   // never update from/to an unparsable version
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecide(newer, c));
+  c = idleCtx();
+
+  // in-game guard
+  c.state = GameState::In;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipInGame, otaDecide(newer, c));
+  c.force = true;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));        // u! forces during a game
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecide(manifestVer("0.1.1"), c));   // but never a non-newer version
+  c = idleCtx();
+  c.state = GameState::Post;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+  c.state = GameState::None;
+  c.nextKickoff = 0;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+
+  // kickoff guard: 3 h before up to 1 h after
+  c = idleCtx();
+  c.nextKickoff = c.now + 3 * 3600 + 1;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+  c.nextKickoff = c.now + 3 * 3600;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipNearKickoff, otaDecide(newer, c));
+  c.nextKickoff = c.now + 60;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipNearKickoff, otaDecide(newer, c));
+  c.nextKickoff = c.now - 1800;   // delayed start, still "pre"
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipNearKickoff, otaDecide(newer, c));
+  c.nextKickoff = c.now - 3600;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+  c.nextKickoff = c.now + 60;
+  c.force = true;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+
+  // no state yet / no clock to judge the kickoff guard
+  c = idleCtx();
+  c.haveState = false;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipNoState, otaDecide(newer, c));
+  c = idleCtx();
+  c.now = 0;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipNoState, otaDecide(newer, c));
+  c.nextKickoff = 0;   // no kickoff known: the clock is not needed
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+
+  // known-bad version: skipped (a newer one is not), u! overrides
+  c = idleCtx();
+  c.badVersion = "0.2.0";
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipKnownBad, otaDecide(newer, c));
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(manifestVer("0.2.1"), c));
+  c.force = true;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+  c.badVersion = "";
+  c.force = false;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecide(newer, c));
+}
+
+static int64_t et(int y, int mo, int d, int h, int mi = 0, int s = 0) { return easternToEpoch(y, mo, d, h, mi, s); }
+
+static void test_ota_schedule() {
+  TEST_ASSERT_EQUAL(20261204, otaNightKey(et(2026, 12, 4, 3, 10)));
+  TEST_ASSERT_EQUAL(20261204, otaNightKey(et(2026, 12, 4, 23, 59)));
+  TEST_ASSERT_EQUAL(20261205, otaNightKey(et(2026, 12, 5, 0, 1)));
+
+  // jitter picks 0..45 min
+  TEST_ASSERT_EQUAL(0, otaPickJitter(0));
+  TEST_ASSERT_EQUAL(OTA_JITTER_MAX_S, otaPickJitter(OTA_JITTER_MAX_S));
+  TEST_ASSERT_EQUAL(0, otaPickJitter(OTA_JITTER_MAX_S + 1));
+  for (uint32_t r = 0; r < 100000; r += 977) {
+    TEST_ASSERT_TRUE(otaPickJitter(r) >= 0 && otaPickJitter(r) <= OTA_JITTER_MAX_S);
+    TEST_ASSERT_TRUE(otaPickJitter(r * 40503u + 7u) <= OTA_JITTER_MAX_S);
+  }
+  TEST_ASSERT_TRUE(otaPickJitter(0xFFFFFFFFu) <= OTA_JITTER_MAX_S);
+
+  const int jit = 20 * 60;   // 03:20
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 2, 59, 59), 0, 0));          // before 03:00
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 4, 3, 0, 0), 0, 0));             // 03:00 sharp, no jitter
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 3, 19, 59), jit, 0));        // before 03:00 + jitter
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 4, 3, 20, 0), jit, 0));
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 4, 3, 45, 0), OTA_JITTER_MAX_S, 0));   // latest jitter
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 3, 44, 59), OTA_JITTER_MAX_S, 0));
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 4, 6, 59, 59), jit, 0));         // a late (offline) board still checks
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 7, 0, 0), jit, 0));          // window over: next night
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 15, 0, 0), jit, 0));
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 23, 30, 0), 0, 0));
+  // once per night
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 12, 4, 3, 30, 0), jit, 20261204));
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 5, 3, 30, 0), jit, 20261204));   // next night is due again
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 4, 3, 30, 0), jit, 20261203));
+  // unknown clock
+  TEST_ASSERT_FALSE(otaCheckDue(0, 0, 0));
+  // Eastern time, not UTC: 03:30 EST is 08:30 UTC; 03:30 EDT is 07:30 UTC
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 7, 15, 3, 30), jit, 0));
+  TEST_ASSERT_FALSE(otaCheckDue(et(2026, 7, 15, 2, 30), jit, 0));
+  // DST change nights: spring forward (2026-03-08, 02:00 -> 03:00) and fall back (2026-11-01)
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 3, 8, 3, 30), jit, 0));
+  TEST_ASSERT_TRUE(otaCheckDue(et(2026, 11, 1, 3, 30), jit, 0));
+  TEST_ASSERT_EQUAL(20261101, otaNightKey(et(2026, 11, 1, 3, 30)));
+}
+
+// Walks a whole night minute by minute: exactly one check fires, however the jitter falls.
+static void test_ota_schedule_fires_once_per_night() {
+  for (int jit : {0, 1, 1234, OTA_JITTER_MAX_S}) {
+    int lastDone = 0, fired = 0;
+    const int64_t start = et(2026, 12, 4, 0, 0);
+    for (int64_t t = start; t < start + 86400; t += 60) {
+      if (otaCheckDue(t, jit, lastDone)) {
+        fired++;
+        lastDone = otaNightKey(t);
+      }
+    }
+    TEST_ASSERT_EQUAL(1, fired);
+    // the next night fires again
+    TEST_ASSERT_TRUE(otaCheckDue(et(2026, 12, 5, 6, 59, 0), jit, lastDone));
+  }
+}
+
+static void test_rollback_gate() {
+  RollbackGate g;
+  // not a pending image (USB flash / already valid): nothing ever happens
+  g.begin(0, false, false);
+  g.screenPresented();
+  g.goodPoll();
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(10));
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(OTA_VALIDATE_TIMEOUT_MS + 1));
+
+  // pending: needs BOTH a screen and a good poll
+  g.begin(1000, true, false);
+  TEST_ASSERT_TRUE(g.pending());
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(1000));
+  g.screenPresented();
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(5000));
+  g.goodPoll();
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Validate, g.update(6000));
+  TEST_ASSERT_FALSE(g.pending());
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(6001));   // once only
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(1000 + OTA_VALIDATE_TIMEOUT_MS + 5));
+
+  // poll but no screen -> reverts at the timeout
+  g.begin(1000, true, false);
+  g.goodPoll();
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(1000 + OTA_VALIDATE_TIMEOUT_MS - 1));
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Revert, g.update(1000 + OTA_VALIDATE_TIMEOUT_MS));
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(1000 + OTA_VALIDATE_TIMEOUT_MS + 1));
+
+  // screen but no poll -> reverts
+  g.begin(0, true, false);
+  g.screenPresented();
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Revert, g.update(OTA_VALIDATE_TIMEOUT_MS));
+
+  // validated just before the deadline is still valid
+  g.begin(0, true, false);
+  g.screenPresented();
+  g.goodPoll();
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Validate, g.update(OTA_VALIDATE_TIMEOUT_MS - 1));
+
+  // BB_FAIL_VALIDATION: everything is satisfied but it never validates; the timeout reverts it
+  g.begin(0, true, true);
+  g.screenPresented();
+  g.goodPoll();
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(1000));
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(OTA_VALIDATE_TIMEOUT_MS - 1));
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Revert, g.update(OTA_VALIDATE_TIMEOUT_MS));
+
+  // millis() wrap-around
+  g.begin(0xFFFFFF00u, true, false);
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Wait, g.update(100));
+  TEST_ASSERT_EQUAL(RollbackGate::Action::Revert, g.update(0xFFFFFF00u + OTA_VALIDATE_TIMEOUT_MS));
+}
+
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_live);
@@ -1225,5 +1604,14 @@ int main() {
   RUN_TEST(test_event_playback_timeline);
   RUN_TEST(test_demo_steps_match_mockups);
   RUN_TEST(test_demo_covers_everything_and_renders);
+  RUN_TEST(test_updating_screen);
+  RUN_TEST(test_semver_parse);
+  RUN_TEST(test_semver_precedence);
+  RUN_TEST(test_semver_is_newer);
+  RUN_TEST(test_manifest_validation);
+  RUN_TEST(test_ota_decide);
+  RUN_TEST(test_ota_schedule);
+  RUN_TEST(test_ota_schedule_fires_once_per_night);
+  RUN_TEST(test_rollback_gate);
   return UNITY_END();
 }

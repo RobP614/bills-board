@@ -1,4 +1,4 @@
-# Bills Board firmware (Phase 4: all screens + animations)
+# Bills Board firmware (Phase 5: OTA updates with rollback)
 
 PlatformIO, Arduino framework (pioarduino platform, Arduino core 3.3.13), ESP32-S3
 (Waveshare ESP32-S3-RGB-Matrix, N32R16: 32 MB OPI flash, 16 MB OPI PSRAM).
@@ -90,6 +90,9 @@ Single keys act immediately; `m` starts a line that ends with Enter.
 | `+` / `-` | brightness +/- 8 (range 8..255 in calibration, starts at 32); prints `brightness=<n> (<pct>%)` |
 | `c` | show the current cap |
 | `x` | exit calibration / test screen, restore capped brightness |
+| `v` | version, channel, running partition, OTA state (`PENDING_VERIFY` / `VALID`), rollback gate, known-bad version, last OTA check |
+| `u` + Enter | check for an update now (ignores the nightly schedule; still skips while a game is `in` or within 3 h of kickoff) |
+| `u!` + Enter | same, but forces the update even during a game / near kickoff / for a known-bad version (still only if the manifest version is newer) |
 
 Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=10s heap=187000`
 (failures print `poll FAIL http=-1 (...) retry=20s`).
@@ -106,7 +109,9 @@ Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=10s heap=1
 ## Layout
 - `include/pins.h` - HUB75 pin map and its source (Waveshare demo, with commit SHA)
 - `include/colors.h` - SPEC section 6 colors
-- `include/config.h` - version, brightness cap, orientation, relay URL, WiFi/NTP/poll constants
+- `include/config.h` - brightness cap, orientation, relay URL, WiFi/NTP/poll and OTA constants (the version comes from `tools/version.py`)
+- `partitions_32mb.csv` - 32 MB flash table: nvs, otadata, two 8 MB OTA slots, coredump, ~15.9 MB `storage`
+- `tools/version.py` - PlatformIO pre-script: `-DFW_VERSION` from env `BB_VERSION` (default `0.1.1`), `-DBB_FAIL_VALIDATION=1` from env `BB_FAIL_VALIDATION=1`
 - `src/gen/` - GENERATED fonts (B8, B12, F5) from `tools/mockups/font_big.py` + `fonts.py`:
   run `python firmware/tools/gen_fonts.py` after changing the fonts
 - `src/gen/anims_gen.*` - GENERATED animations (touchdown, field_goal, takeaway x3 kind words, safety, bills_win)
@@ -115,6 +120,8 @@ Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=10s heap=1
   `src/render/anim.*`. About 49 KB of flash in total. Then rerun `gen_expected.py` and `pio test -e native`.
 - `src/render/` - portable renderer (no Arduino headers): `Frame`, text helpers, screens ported from `render.py`,
   animation decoder (`anim.*`)
+- `src/ota.*` - OTA task: nightly check, manifest, HTTPS download into the other slot with SHA-256, UPDATING progress, rollback gate (Arduino-only)
+- `src/model/ota_policy.*`, `src/model/semver.*` - portable OTA logic: manifest validation, should-update decision, schedule window, rollback gate, SemVer 2.0 precedence (host-tested)
 - `src/model/` - relay contract parser (`BillsState`, ArduinoJson), quarter/down-line text helpers, `eastern.*` (pure ET/DST conversion used by screen selection),
   `event_player.*` (which event animation plays, queueing, timeline, persisted-id logic; storage is injected) and `demo.*` (demo steps + sample data)
 - `src/display.*` - HUB75 panel wrapper (double-buffered; `displayPresent(Frame)`)
@@ -123,4 +130,51 @@ Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=10s heap=1
 - `test/test_native/` - host tests; `test/gen/` GENERATED from the mockup PNGs/GIFs and relay fixtures:
   run `python firmware/tools/gen_expected.py` (needs Pillow) after changing `assets/mockups/raw/*.png|gif`
   or the relay cases
-- `boards/` - custom board definition (placeholder 16 MB partition table until Phase 5)
+- `boards/` - custom board definition (points at `partitions_32mb.csv`)
+
+## Releasing (OTA, SPEC section 7)
+The boards update themselves from GitHub Releases. Nothing is built or uploaded by hand.
+
+1. Land your changes on `main`; `pio test -e native` and `pio run -e dev` / `-e mom` must pass.
+2. Bump `LOCAL_VERSION` in `tools/version.py` to match (only affects local builds; CI takes the version from the tag).
+3. Tag and push:
+   - `git tag v0.2.0-beta.1 && git push origin v0.2.0-beta.1` : **beta**. Prerelease; only `beta.json` moves, so only the dev
+     board (channel `beta`) updates.
+   - `git tag v0.2.0 && git push origin v0.2.0` : **release**. Both `beta.json` and `stable.json` move: dev and mom update.
+   - Tags must be `vMAJOR.MINOR.PATCH[-prerelease]` (SemVer): `0.2.0-beta.1` < `0.2.0-beta.2` < `0.2.0`. A board only ever
+     moves to a *higher* version.
+4. `.github/workflows/release.yml` runs the host tests, builds `dev` and `mom` with `BB_VERSION=<tag without v>`, creates the
+   release with `firmware-beta.bin`, `firmware-stable.bin` and `.sha256` files, and rewrites the manifests on the fixed
+   `channels` release (created on first use; **do not delete it**). The relay serves them at `/firmware/<channel>.json`
+   (cached 5 min).
+5. Each board checks nightly at 03:00 Eastern + 0-45 min (once per night; skipped while a game is on or within 3 h of kickoff,
+   then retried the next night). To try it now on the dev board: serial `u` then Enter (`u!` forces).
+
+What the board does: downloads `firmware-<channel>.bin` over HTTPS into the *other* OTA slot, hashing it as it streams; if the
+SHA-256 does not match the manifest it throws the download away and keeps running (screen shows UPDATING meanwhile); otherwise
+it reboots into the new slot.
+
+**Rollback.** The prebuilt bootloader in the Arduino core has app rollback enabled (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`),
+so a freshly written slot boots as *pending verify*. The new firmware marks itself valid only after it has drawn a screen **and**
+got one good `/bills` (HTTP 200, parsed). If that has not happened 5 minutes after boot it marks itself invalid and reboots into
+the previous slot; if it crashes/resets before being validated, the bootloader reverts it on its own. A version that was rolled
+back is remembered (NVS namespace `ota`, key `bad`) and not fetched again; the next release replaces it. `v` shows the state.
+
+**Testing rollback (deliberately bad build).** Build with `BB_FAIL_VALIDATION=1` (`BB_FAIL_VALIDATION=1 BB_VERSION=0.3.0-bad.1
+pio run -e dev`): that image never validates, so it reverts after 5 minutes. In CI, any tag containing `-bad` sets it, e.g.
+`git tag v0.3.0-bad.1 && git push origin v0.3.0-bad.1`; pick a version higher than the one the dev board runs (`-bad` sorts
+before `-beta`, so `v0.2.0-bad.1` would be *older* than `v0.2.0-beta.1`). Expected on the dev board: `u!` (or the night check)
+installs it, serial shows `running a NEW image ... pending verify`, five minutes later `NOT validated ... rolling back`, it
+reboots into the old version, and `v` lists the bad version as known-bad. Delete the bad release/tag afterwards and move
+`beta.json` on with the next real beta tag (the `channels` manifest keeps pointing at the bad build until then; boards that
+already rejected it ignore it).
+
+**One-time USB flash after the partition change.** The 32 MB table (`partitions_32mb.csv`) differs from the old 16 MB one, and OTA
+cannot change the partition table, so each board needs one USB flash: `pio run -e dev -t upload` (and `-e mom` for mom's
+board). The table keeps NVS at **0x9000 (20 KB)** and otadata at **0xE000**, the same offsets as before, and the upload does
+not erase flash, so saved WiFi credentials survive. After the first flash the board runs from slot `app0`; every OTA after that
+alternates `app1` / `app0`. Flash both boards over USB at least once before relying on OTA.
+
+Known limits: a crash so early that the bootloader cannot start the image is a hardware-level failure OTA cannot fix; the
+update is skipped (not queued) while a game is on, and the board keeps showing its normal screens during the download
+(UPDATING replaces them only while the image streams in, a minute or less on home WiFi).

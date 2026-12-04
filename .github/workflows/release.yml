@@ -1,0 +1,131 @@
+# Release pipeline (SPEC sections 2, 4, 7): a pushed tag vX.Y.Z[-prerelease] builds both boards' firmware,
+# publishes a GitHub Release, and moves the OTA channel manifests (the "channels" release) that the relay serves.
+#
+#   v0.2.0-beta.1  -> prerelease; beta.json only        (the dev board, channel "beta", updates; mom does not)
+#   v0.2.0         -> release;    beta.json + stable.json (both boards update)
+#   v0.3.0-bad.1   -> like a prerelease, but built with BB_FAIL_VALIDATION=1 (never validates: tests rollback)
+#
+# Uses only the built-in GITHUB_TOKEN; no secrets are needed.
+name: Release firmware
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+# One release at a time so the channel manifests are always written in tag order.
+concurrency:
+  group: release-firmware
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini') }}
+          restore-keys: pio-${{ runner.os }}-
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: Derive version from the tag
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          VERSION="${TAG#v}"
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::tag '$TAG' is not vMAJOR.MINOR.PATCH[-prerelease] (semver)"
+            exit 1
+          fi
+          PRERELEASE=false
+          if [[ "$TAG" == *-* ]]; then PRERELEASE=true; fi
+          FAIL_VALIDATION=0
+          if [[ "$TAG" == *-bad* ]]; then FAIL_VALIDATION=1; fi
+          {
+            echo "TAG=$TAG"
+            echo "VERSION=$VERSION"
+            echo "PRERELEASE=$PRERELEASE"
+            echo "FAIL_VALIDATION=$FAIL_VALIDATION"
+          } >> "$GITHUB_ENV"
+          echo "tag=$TAG version=$VERSION prerelease=$PRERELEASE fail_validation=$FAIL_VALIDATION"
+
+      - name: Host tests
+        working-directory: firmware
+        run: pio test -e native
+
+      - name: Build dev (beta channel) and mom (stable channel)
+        working-directory: firmware
+        env:
+          BB_VERSION: ${{ env.VERSION }}
+        run: |
+          # BB_FAIL_VALIDATION is read by tools/version.py only when it is exactly "1".
+          export BB_FAIL_VALIDATION="$FAIL_VALIDATION"
+          pio run -e dev
+          pio run -e mom
+
+      - name: Collect binaries and checksums
+        run: |
+          mkdir -p dist
+          cp firmware/.pio/build/dev/firmware.bin dist/firmware-beta.bin
+          cp firmware/.pio/build/mom/firmware.bin dist/firmware-stable.bin
+          cd dist
+          sha256sum firmware-beta.bin  > firmware-beta.bin.sha256
+          sha256sum firmware-stable.bin > firmware-stable.bin.sha256
+          cat ./*.sha256
+          ls -l
+
+      - name: Create the GitHub Release
+        run: |
+          ARGS=()
+          if [[ "$PRERELEASE" == "true" ]]; then ARGS+=(--prerelease); fi
+          gh release create "$TAG" \
+            dist/firmware-beta.bin dist/firmware-beta.bin.sha256 \
+            dist/firmware-stable.bin dist/firmware-stable.bin.sha256 \
+            --title "$TAG" \
+            --notes "Bills Board firmware $VERSION. firmware-beta.bin is the dev board's image (channel beta), firmware-stable.bin is mom's (channel stable); boards pick it up through the nightly OTA check." \
+            --verify-tag \
+            "${ARGS[@]}"
+
+      - name: Make sure the "channels" release exists
+        run: |
+          if ! gh release view channels > /dev/null 2>&1; then
+            gh release create channels \
+              --title "OTA channel manifests" \
+              --notes "Do not delete. The release workflow keeps beta.json and stable.json here; the relay (GET /firmware/<channel>.json) reads them. Not a firmware release." \
+              --prerelease \
+              --latest=false
+          fi
+
+      - name: Write the channel manifests
+        run: |
+          manifest() {  # <channel> <asset file>
+            local sha
+            sha="$(cut -d' ' -f1 "dist/$2.sha256")"
+            jq -nc --arg v "$VERSION" \
+              --arg u "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$2" \
+              --arg s "$sha" '{version: $v, url: $u, sha256: $s}' > "$1.json"
+            cat "$1.json"
+          }
+          # beta always follows the newest tag (so the dev board also takes stable releases); stable only follows releases.
+          manifest beta firmware-beta.bin
+          gh release upload channels beta.json --clobber
+          if [[ "$PRERELEASE" != "true" ]]; then
+            manifest stable firmware-stable.bin
+            gh release upload channels stable.json --clobber
+          fi

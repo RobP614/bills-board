@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "net.h"
+#include "ota.h"
 
 static SemaphoreHandle_t mtx = nullptr;
 static BillsState latest;           // guarded by mtx
@@ -84,6 +85,7 @@ static void doPoll() {
       status.lastGoodMs = now ? now : 1;
     }
     nextPollAt = now + (uint32_t)s.poll * 1000UL;
+    otaNoteGoodPoll();   // rollback gate: HTTP 200 and the body parsed
     logPoll("poll", code, &s, 0);
     return;
   }

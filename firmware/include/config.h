@@ -1,7 +1,10 @@
 #pragma once
 #include <stdint.h>
 
-#define FW_VERSION "0.1.0"
+// Set by tools/version.py (env BB_VERSION, default 0.1.1). Fallback only for tools that skip the script.
+#ifndef FW_VERSION
+#define FW_VERSION "0.0.0"
+#endif
 
 #ifndef BB_CHANNEL
 #define BB_CHANNEL "dev"   // normally set per-env in platformio.ini
@@ -32,7 +35,10 @@ constexpr uint8_t CAL_MIN   = 8;
 constexpr uint8_t CAL_MAX   = BRIGHTNESS_CAP;
 
 // ---- Network / relay (Phase 3) ----
-constexpr const char *RELAY_URL = "https://bills-board-relay.robp614.workers.dev/bills";
+#define RELAY_BASE "https://bills-board-relay.robp614.workers.dev"
+constexpr const char *RELAY_URL = RELAY_BASE "/bills";
+// OTA manifest for this build's channel: {version,url,sha256} (SPEC section 4).
+constexpr const char *OTA_MANIFEST_URL = RELAY_BASE "/firmware/" BB_CHANNEL ".json";
 constexpr const char *WIFI_AP_SSID = "BILLS-BOARD";   // captive-portal AP, open (no password)
 constexpr const char *HOSTNAME = "bills-board";
 constexpr const char *TZ_INFO = "EST5EDT,M3.2.0,M11.1.0";
@@ -62,3 +68,12 @@ constexpr int FINAL_UNTIL_HOUR = 6;               // final score is shown until 
 // ---- WiFi recovery ----
 // Saved credentials that have never connected (wrong password): reopen the portal after this long.
 constexpr uint32_t UNVERIFIED_PORTAL_MS = 3UL * 60 * 1000;
+
+// ---- OTA (Phase 5, SPEC section 7) ----
+constexpr int OTA_HOUR = 3;                       // nightly check from 03:00 Eastern ...
+constexpr int OTA_JITTER_MAX_S = 45 * 60;         // ... plus a random 0..45 min (esp_random)
+constexpr int OTA_WINDOW_END_HOUR = 7;            // a missed night (offline, ...) is skipped after this hour
+constexpr int OTA_KICKOFF_GUARD_S = 3 * 3600;     // no update within 3 h before kickoff (or while a game is "in")
+constexpr uint32_t OTA_RETRY_MS = 10UL * 60 * 1000;   // network failure during the night's check: retry every 10 min
+constexpr uint32_t OTA_VALIDATE_TIMEOUT_MS = 5UL * 60 * 1000;   // new image must validate within 5 min or roll back
+constexpr uint32_t OTA_STALL_MS = 30000;          // download stalls longer than this: give up (keep running)

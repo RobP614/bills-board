@@ -12,6 +12,7 @@
 #include "model/demo.h"
 #include "model/event_player.h"
 #include "net.h"
+#include "ota.h"
 #include "pins.h"
 #include "relay.h"
 #include "render/frame.h"
@@ -100,6 +101,9 @@ static void printHelp() {
   Serial.println("  + / -      brightness up / down (step 8, max = cap)");
   Serial.println("  c          show the current cap");
   Serial.println("  x          exit calibration / test screen");
+  Serial.println("  v          version, channel, running partition, OTA state");
+  Serial.println("  u          check for a firmware update now (Enter); respects the in-game guard");
+  Serial.println("  u!         same, but forces the update even during a game (Enter)");
 }
 
 static void printBanner() {
@@ -204,11 +208,17 @@ static void startDemo() {
   Serial.printf("demo: %s\n", demoStep(0).name);
 }
 
-static void handleLine(char *line) {   // "m <name>" or "a <type>"
+static void handleLine(char *line) {   // "m <name>", "a <type>", "u" or "u!"
   char *arg = line + 1;
   while (*arg == ' ') arg++;
   char *end = arg + strlen(arg);
   while (end > arg && (end[-1] == ' ' || end[-1] == '\r')) *--end = 0;
+  if (line[0] == 'u') {
+    if (!*arg) otaRequestCheck(false);
+    else if (!strcmp(arg, "!")) otaRequestCheck(true);
+    else Serial.println("usage: u | u!");
+    return;
+  }
   if (line[0] == 'a') {
     const AnimId id = animForCommand(arg);
     if (id == AnimId::None) {
@@ -261,6 +271,7 @@ static void handleChar(char c) {
                     currentBrightness(), pct(currentBrightness()));
       break;
     case 'x': leaveOverride(); break;
+    case 'v': otaPrintInfo(); break;
     case '\r': case '\n': case ' ': break;
     default: Serial.printf("unknown command '%c' (h for help)\n", c); break;
   }
@@ -274,7 +285,7 @@ static void pollSerial() {
   while (Serial.available()) {
     const char c = (char)Serial.read();
     if (!lineMode) {
-      if (c == 'm' || c == 'a') {
+      if (c == 'm' || c == 'a' || c == 'u') {
         lineMode = true;
         len = 0;
         line[len++] = c;
@@ -307,6 +318,7 @@ static void presentIfChanged() {
     memcpy(shown.rgb, frame.rgb, sizeof frame.rgb);
     haveShown = true;
   }
+  otaNoteScreenPresented();   // rollback gate: this image has drawn a real screen
 }
 
 // Draws the current animation position into `frame` (baked frame, or the dynamic live/final last frame).
@@ -416,6 +428,7 @@ void setup() {
   Serial.printf("last played event id: \"%s\"\n", player.lastPlayedId());
   netBegin();
   relayBegin();
+  otaBegin();   // rollback gate + nightly update task
   lastOnlineMs = millis();
   if (BB_DEMO) startDemo();
 }
@@ -423,6 +436,12 @@ void setup() {
 void loop() {
   pollSerial();
   netLoop();
-  if (override_ == Override::None) drawNormal();
+  int otaPct = 0;
+  if (otaUpdating(&otaPct)) {   // download in progress (own task): show the UPDATING screen
+    screenUpdating(frame, otaPct);
+    presentIfChanged();
+  } else if (override_ == Override::None) {
+    drawNormal();
+  }
   delay(player.active() ? 5 : 20);
 }

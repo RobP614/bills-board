@@ -37,6 +37,8 @@ void screenFinal(Frame &f, const BillsState &s);   // W/L chosen from the scores
 void screenWifiSetup(Frame &f);
 void screenNoWifi(Frame &f);
 void screenSplash(Frame &f);                        // before the first good poll
+// OTA download (render.py updating()): title bar "UPDATING", B12 percent, 4-px progress bar (x2-61, y25-28).
+void screenUpdating(Frame &f, int pct);             // pct is clamped to 0..100
 
 // Next game (countdown option 2): "N DAYS" while >= 1 day, else B12 H:MM:SS; the bottom line is one of
 // day (white) / kickoff time (yellow) / "ON <tv>" (white).

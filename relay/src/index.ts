@@ -10,7 +10,7 @@ const CORS = { "access-control-allow-origin": "*" };
 
 function json(data: unknown | string, status = 200, cacheControl = "max-age=5", source?: string): Response {
   const headers: Record<string, string> = { "content-type": "application/json", "cache-control": cacheControl, ...CORS };
-  if (source) headers["x-relay-cache"] = source;
+  if (source) headers["x-relay-cache"] = source; // /bills: memory|cache|miss|stale; /firmware: channels|fallback
   return new Response(typeof data === "string" ? data : JSON.stringify(data), { status, headers });
 }
 
@@ -72,14 +72,66 @@ function handleMock(name: string, env: Env): Response {
   return json(buildBills(m, Date.parse(m.now)), 200, "no-store");
 }
 
-function handleFirmware(channel: "beta" | "stable", env: Env): Response {
+interface FirmwareManifest {
+  version: string;
+  url: string;
+  sha256: string;
+}
+
+const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z.-]+)?$/;
+const SHA256_RE = /^[0-9a-fA-F]{64}$/;
+const MANIFEST_TIMEOUT_MS = 5000;
+
+/** Manifest shape the board relies on: semver version, https github.com url, 64-hex sha256. null if invalid. */
+function validManifest(x: unknown): FirmwareManifest | null {
+  if (!x || typeof x !== "object") return null;
+  const { version, url, sha256 } = x as Record<string, unknown>;
+  if (typeof version !== "string" || version.length > 64 || !SEMVER_RE.test(version)) return null;
+  if (typeof sha256 !== "string" || !SHA256_RE.test(sha256)) return null;
+  if (typeof url !== "string" || url.length > 299) return null;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || u.hostname !== "github.com") return null;
+  return { version, url, sha256: sha256.toLowerCase() };
+}
+
+/** CI writes <channel>.json to the "channels" release; null on any failure or invalid body. */
+async function fetchChannelManifest(channel: "beta" | "stable", env: Env): Promise<FirmwareManifest | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), MANIFEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`https://github.com/${env.FW_REPO}/releases/download/channels/${channel}.json`, {
+      signal: ctrl.signal,
+      redirect: "follow", // release assets 302 to a CDN host
+      headers: { accept: "application/json" },
+      cf: { cacheTtl: 300, cacheEverything: true },
+    });
+    if (!res.ok) return null;
+    return validManifest(JSON.parse(await res.text()));
+  } catch (err) {
+    console.warn(`firmware ${channel}: channel manifest unavailable:`, err instanceof Error ? err.message : err);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Old behaviour: manifest built from the FW_* vars in wrangler.toml. */
+function fallbackManifest(channel: "beta" | "stable", env: Env): FirmwareManifest {
   const version = channel === "beta" ? env.FW_BETA_VERSION : env.FW_STABLE_VERSION;
   const sha256 = channel === "beta" ? env.FW_BETA_SHA256 : env.FW_STABLE_SHA256;
-  return json(
-    { version, url: `https://github.com/${env.FW_REPO}/releases/download/v${version}/firmware.bin`, sha256 },
-    200,
-    "max-age=60",
-  );
+  return { version, url: `https://github.com/${env.FW_REPO}/releases/download/v${version}/firmware.bin`, sha256 };
+}
+
+/** Never 5xx: the channels-release manifest when valid, else the vars-based one (which the board rejects if its sha is empty). */
+async function handleFirmware(channel: "beta" | "stable", env: Env): Promise<Response> {
+  const manifest = await fetchChannelManifest(channel, env);
+  if (manifest) return json(manifest, 200, "max-age=300", "channels");
+  return json(fallbackManifest(channel, env), 200, "max-age=60", "fallback");
 }
 
 export default {

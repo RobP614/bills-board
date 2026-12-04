@@ -196,6 +196,19 @@ void screenSplash(Frame &f) {
   drawTextCentered(f, "LOADING", 18, COLOR_GRAY);
 }
 
+void screenUpdating(Frame &f, int pct) {
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  f.clear();
+  drawTitleBar(f, "UPDATING", COLOR_BLUE);
+  char num[8];
+  snprintf(num, sizeof num, "%d", pct);
+  drawTextCentered(f, num, 11, COLOR_YELLOW, FONT_B12);
+  f.rect(2, 25, 61, 28, COLOR_DGRAY);
+  const int fill = pct * 60 / 100;
+  if (fill > 0) f.rect(2, 25, 2 + fill - 1, 28, COLOR_GREEN);
+}
+
 const char *screenName(ScreenKind k) {
   switch (k) {
     case ScreenKind::Splash: return "splash";
