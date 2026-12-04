@@ -1,7 +1,8 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import worker, { FRESH_KEY, LAST_GOOD_KEY, _resetMemory, _expireMemoryFresh } from "../src/index";
+import worker from "../src/index";
+import { FRESH_KEY, LAST_GOOD_KEY, _resetMemory, _expireMemoryFresh } from "../src/cache";
 import { ESPN_URLS } from "../src/espn";
 import { MOCK_NAMES } from "../src/mocks";
 import { caseByName, expectValidContract } from "./helpers";
@@ -66,6 +67,13 @@ beforeEach(async () => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe("entry module", () => {
+  it("exports only the default handler (workerd treats named exports as entrypoints)", async () => {
+    const mod = await import("../src/index");
+    expect(Object.keys(mod)).toEqual(["default"]);
+  });
 });
 
 describe("GET /bills", () => {

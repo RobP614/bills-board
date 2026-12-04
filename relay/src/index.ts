@@ -2,32 +2,11 @@ import { fetchInputs } from "./espn";
 import { buildBills, emptyResponse } from "./map";
 import { MOCKS, MOCK_NAMES } from "./mocks";
 import type { BillsResponse } from "./types";
+import { FRESH_KEY, LAST_GOOD_KEY, FRESH_TTL_S, LAST_GOOD_TTL_S, mem } from "./cache";
 
 type Env = Cloudflare.Env;
 
-/** Cache API keys (any URL works; the Cache API only needs a GET request key). */
-export const FRESH_KEY = "https://relay.internal/bills";
-export const LAST_GOOD_KEY = "https://relay.internal/bills-last-good";
-const FRESH_TTL_S = 5;
-const LAST_GOOD_TTL_S = 7 * 24 * 3600;
-
 const CORS = { "access-control-allow-origin": "*" };
-
-/**
- * In-isolate copies. The Cache API is a no-op on *.workers.dev (it only works on a custom
- * domain/route), so these are the first layer there; Cache API is the durable layer on a route.
- */
-let memFresh: { body: string; expiresMs: number } | null = null;
-let memLastGood: string | null = null;
-/** Test hook: expire the in-memory fresh copy (as if 5 s passed). */
-export function _expireMemoryFresh(): void {
-  memFresh = null;
-}
-/** Test hook: reset the in-memory layer. */
-export function _resetMemory(): void {
-  memFresh = null;
-  memLastGood = null;
-}
 
 function json(data: unknown | string, status = 200, cacheControl = "max-age=5", source?: string): Response {
   const headers: Record<string, string> = { "content-type": "application/json", "cache-control": cacheControl, ...CORS };
@@ -43,7 +22,7 @@ function cacheable(body: string, ttlS: number): Response {
 
 /** Last good body marked stale, or a minimal valid body if we have never had one. */
 async function staleBody(cache: Cache, nowMs: number): Promise<string> {
-  if (memLastGood) return JSON.stringify({ ...(JSON.parse(memLastGood) as BillsResponse), stale: true });
+  if (mem.lastGood) return JSON.stringify({ ...(JSON.parse(mem.lastGood) as BillsResponse), stale: true });
   try {
     const hit = await cache.match(LAST_GOOD_KEY);
     if (hit) {
@@ -61,7 +40,7 @@ async function handleBills(url: URL, env: Env, ctx: ExecutionContext): Promise<R
   if (mock !== null) return handleMock(mock, env);
 
   const nowMs = Date.now();
-  if (memFresh && memFresh.expiresMs > nowMs) return json(memFresh.body, 200, "max-age=5", "memory");
+  if (mem.fresh && mem.fresh.expiresMs > nowMs) return json(mem.fresh.body, 200, "max-age=5", "memory");
 
   const cache = caches.default;
   const fresh = await cache.match(FRESH_KEY);
@@ -69,8 +48,8 @@ async function handleBills(url: URL, env: Env, ctx: ExecutionContext): Promise<R
 
   try {
     const body = JSON.stringify(buildBills(await fetchInputs(), nowMs));
-    memFresh = { body, expiresMs: nowMs + FRESH_TTL_S * 1000 };
-    memLastGood = body;
+    mem.fresh = { body, expiresMs: nowMs + FRESH_TTL_S * 1000 };
+    mem.lastGood = body;
     ctx.waitUntil(
       Promise.all([cache.put(FRESH_KEY, cacheable(body, FRESH_TTL_S)), cache.put(LAST_GOOD_KEY, cacheable(body, LAST_GOOD_TTL_S))]),
     );
@@ -79,7 +58,7 @@ async function handleBills(url: URL, env: Env, ctx: ExecutionContext): Promise<R
     console.warn("bills: ESPN fetch/build failed, serving stale:", err instanceof Error ? err.message : err);
     const body = await staleBody(cache, nowMs);
     // Hold the stale body briefly so a flapping upstream is not hammered by every board.
-    memFresh = { body, expiresMs: nowMs + FRESH_TTL_S * 1000 };
+    mem.fresh = { body, expiresMs: nowMs + FRESH_TTL_S * 1000 };
     ctx.waitUntil(cache.put(FRESH_KEY, cacheable(body, FRESH_TTL_S)));
     return json(body, 200, "max-age=5", "stale"); // always 200 for the board
   }
