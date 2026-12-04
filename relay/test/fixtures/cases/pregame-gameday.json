@@ -1,0 +1,319 @@
+{
+ "description": "Game day, kickoff in 2 h: pre, poll 60, next = this game.",
+ "now": "2026-12-06T19:25:00Z",
+ "scoreboard": {
+  "week": {
+   "number": 13
+  },
+  "season": {
+   "year": 2026,
+   "type": 2
+  },
+  "events": [
+   {
+    "id": "401873105",
+    "date": "2026-12-06T21:25Z",
+    "name": "Buffalo Bills at New England Patriots",
+    "shortName": "BUF @ NE",
+    "season": {
+     "year": 2026,
+     "type": 2,
+     "slug": "regular-season"
+    },
+    "week": {
+     "number": 13
+    },
+    "competitions": [
+     {
+      "id": "401873105",
+      "date": "2026-12-06T21:25Z",
+      "type": {
+       "id": "1",
+       "abbreviation": "STD"
+      },
+      "timeValid": true,
+      "neutralSite": false,
+      "conferenceCompetition": false,
+      "playByPlayAvailable": false,
+      "recent": false,
+      "competitors": [
+       {
+        "id": "17",
+        "type": "team",
+        "order": 0,
+        "homeAway": "home",
+        "team": {
+         "id": "17",
+         "location": "New England",
+         "name": "Patriots",
+         "abbreviation": "NE",
+         "displayName": "New England Patriots",
+         "shortDisplayName": "Patriots",
+         "color": "002a5c",
+         "alternateColor": "c60c30"
+        },
+        "score": "0",
+        "records": [
+         {
+          "name": "overall",
+          "abbreviation": "Any",
+          "type": "total",
+          "summary": "6-5"
+         },
+         {
+          "name": "Home",
+          "type": "home",
+          "summary": "3-1"
+         },
+         {
+          "name": "Road",
+          "type": "road",
+          "summary": "3-4"
+         }
+        ]
+       },
+       {
+        "id": "2",
+        "type": "team",
+        "order": 1,
+        "homeAway": "away",
+        "team": {
+         "id": "2",
+         "location": "Buffalo",
+         "name": "Bills",
+         "abbreviation": "BUF",
+         "displayName": "Buffalo Bills",
+         "shortDisplayName": "Bills",
+         "color": "00338d",
+         "alternateColor": "d50a0a"
+        },
+        "score": "0",
+        "records": [
+         {
+          "name": "overall",
+          "abbreviation": "Any",
+          "type": "total",
+          "summary": "10-1"
+         },
+         {
+          "name": "Home",
+          "type": "home",
+          "summary": "5-1"
+         },
+         {
+          "name": "Road",
+          "type": "road",
+          "summary": "5-0"
+         }
+        ]
+       }
+      ],
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, December 6th at 4:25 PM EST",
+        "shortDetail": "12/6 - 4:25 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "broadcasts": [
+       {
+        "market": "national",
+        "names": [
+         "CBS"
+        ]
+       }
+      ],
+      "startDate": "2026-12-06T21:25Z",
+      "broadcast": "CBS"
+     }
+    ],
+    "status": {
+     "clock": 0.0,
+     "displayClock": "0:00",
+     "period": 0,
+     "type": {
+      "id": "1",
+      "name": "STATUS_SCHEDULED",
+      "state": "pre",
+      "completed": false,
+      "description": "Scheduled",
+      "detail": "Sun, December 6th at 4:25 PM EST",
+      "shortDetail": "12/6 - 4:25 PM EST"
+     }
+    }
+   }
+  ]
+ },
+ "team": {
+  "team": {
+   "abbreviation": "BUF",
+   "alternateColor": "d50a0a",
+   "color": "00338d",
+   "displayName": "Buffalo Bills",
+   "id": "2",
+   "location": "Buffalo",
+   "name": "Bills",
+   "nextEvent": [
+    {
+     "competitions": [
+      {
+       "broadcasts": [
+        {
+         "lang": "en",
+         "market": {
+          "id": "1",
+          "type": "National"
+         },
+         "media": {
+          "shortName": "CBS"
+         },
+         "partnered": false,
+         "region": "us",
+         "type": {
+          "id": "1",
+          "shortName": "TV"
+         }
+        }
+       ],
+       "competitors": [
+        {
+         "homeAway": "home",
+         "id": "17",
+         "order": 0,
+         "team": {
+          "abbreviation": "NE",
+          "displayName": "New England Patriots",
+          "id": "17",
+          "location": "New England",
+          "shortDisplayName": "Patriots"
+         },
+         "type": "team"
+        },
+        {
+         "homeAway": "away",
+         "id": "2",
+         "order": 1,
+         "team": {
+          "abbreviation": "BUF",
+          "displayName": "Buffalo Bills",
+          "id": "2",
+          "location": "Buffalo",
+          "shortDisplayName": "Bills"
+         },
+         "type": "team"
+        }
+       ],
+       "date": "2026-12-06T21:25Z",
+       "id": "401873105",
+       "neutralSite": false,
+       "status": {
+        "clock": 0.0,
+        "displayClock": "0:00",
+        "isTBDFlex": false,
+        "period": 0,
+        "type": {
+         "completed": false,
+         "description": "Scheduled",
+         "detail": "Sun, December 6th at 4:25 PM EST",
+         "id": "1",
+         "name": "STATUS_SCHEDULED",
+         "shortDetail": "12/6 - 4:25 PM EST",
+         "state": "pre"
+        }
+       },
+       "timeValid": true,
+       "type": {
+        "abbreviation": "STD",
+        "id": "1",
+        "slug": "standard",
+        "text": "Standard",
+        "type": "standard"
+       }
+      }
+     ],
+     "date": "2026-12-06T21:25Z",
+     "id": "401873105",
+     "name": "Buffalo Bills at New England Patriots",
+     "season": {
+      "displayName": "2026",
+      "year": 2026
+     },
+     "seasonType": {
+      "abbreviation": "reg",
+      "id": "2",
+      "name": "Regular Season",
+      "type": 2
+     },
+     "shortName": "BUF @ NE",
+     "timeValid": true,
+     "week": {
+      "number": 13,
+      "text": "Week 13"
+     }
+    }
+   ],
+   "record": {
+    "items": [
+     {
+      "summary": "10-1",
+      "type": "total"
+     },
+     {
+      "description": "Home Record",
+      "summary": "5-1",
+      "type": "home"
+     },
+     {
+      "description": "Away Record",
+      "summary": "5-0",
+      "type": "road"
+     }
+    ]
+   },
+   "shortDisplayName": "Bills",
+   "slug": "buffalo-bills"
+  }
+ },
+ "summary": null,
+ "expected": {
+  "v": 1,
+  "state": "pre",
+  "buf": {
+   "score": 0,
+   "to": 3,
+   "rec": "10-1"
+  },
+  "opp": {
+   "abbr": "NE",
+   "name": "PATRIOTS",
+   "bg": "C60C30",
+   "fg": "FFFFFF",
+   "score": 0,
+   "to": 3
+  },
+  "home": false,
+  "q": "",
+  "clock": "",
+  "poss": null,
+  "dd": "",
+  "spot": "",
+  "redzone": false,
+  "event": null,
+  "next": {
+   "day": "SUN 12/6",
+   "time": "4:25 PM",
+   "opp": "AT PATRIOTS",
+   "tv": "CBS",
+   "kickoff": 1796592300
+  },
+  "poll": 60
+ }
+}

@@ -1,0 +1,601 @@
+{
+ "description": "NE touchdown 30 s ago (older Bills TD far outside window) -> no event.",
+ "now": "2026-12-06T23:10:00Z",
+ "scoreboard": {
+  "week": {
+   "number": 13
+  },
+  "season": {
+   "year": 2026,
+   "type": 2
+  },
+  "events": [
+   {
+    "id": "401873105",
+    "date": "2026-12-06T21:25Z",
+    "name": "Buffalo Bills at New England Patriots",
+    "shortName": "BUF @ NE",
+    "season": {
+     "year": 2026,
+     "type": 2,
+     "slug": "regular-season"
+    },
+    "week": {
+     "number": 13
+    },
+    "competitions": [
+     {
+      "id": "401873105",
+      "date": "2026-12-06T21:25Z",
+      "type": {
+       "id": "1",
+       "abbreviation": "STD"
+      },
+      "timeValid": true,
+      "neutralSite": false,
+      "conferenceCompetition": false,
+      "playByPlayAvailable": true,
+      "recent": true,
+      "competitors": [
+       {
+        "id": "17",
+        "type": "team",
+        "order": 0,
+        "homeAway": "home",
+        "team": {
+         "id": "17",
+         "location": "New England",
+         "name": "Patriots",
+         "abbreviation": "NE",
+         "displayName": "New England Patriots",
+         "shortDisplayName": "Patriots",
+         "color": "002a5c",
+         "alternateColor": "c60c30"
+        },
+        "score": "20",
+        "records": [
+         {
+          "name": "overall",
+          "abbreviation": "Any",
+          "type": "total",
+          "summary": "6-5"
+         },
+         {
+          "name": "Home",
+          "type": "home",
+          "summary": "3-1"
+         },
+         {
+          "name": "Road",
+          "type": "road",
+          "summary": "3-4"
+         }
+        ]
+       },
+       {
+        "id": "2",
+        "type": "team",
+        "order": 1,
+        "homeAway": "away",
+        "team": {
+         "id": "2",
+         "location": "Buffalo",
+         "name": "Bills",
+         "abbreviation": "BUF",
+         "displayName": "Buffalo Bills",
+         "shortDisplayName": "Bills",
+         "color": "00338d",
+         "alternateColor": "d50a0a"
+        },
+        "score": "14",
+        "records": [
+         {
+          "name": "overall",
+          "abbreviation": "Any",
+          "type": "total",
+          "summary": "10-1"
+         },
+         {
+          "name": "Home",
+          "type": "home",
+          "summary": "5-1"
+         },
+         {
+          "name": "Road",
+          "type": "road",
+          "summary": "5-0"
+         }
+        ]
+       }
+      ],
+      "status": {
+       "clock": 480.0,
+       "displayClock": "8:00",
+       "period": 3,
+       "type": {
+        "id": "2",
+        "name": "STATUS_IN_PROGRESS",
+        "state": "in",
+        "completed": false,
+        "description": "In Progress",
+        "detail": "8:00 - 3rd Quarter",
+        "shortDetail": "8:00 - 3rd"
+       },
+       "isTBDFlex": false
+      },
+      "broadcasts": [
+       {
+        "market": "national",
+        "names": [
+         "CBS"
+        ]
+       }
+      ],
+      "startDate": "2026-12-06T21:25Z",
+      "broadcast": "CBS",
+      "situation": {
+       "lastPlay": {
+        "id": "401873105655",
+        "type": {
+         "id": "0",
+         "text": "Kickoff"
+        },
+        "text": "Kickoff.",
+        "scoreValue": 0,
+        "team": {
+         "id": "17"
+        },
+        "statYardage": 0,
+        "start": {
+         "yardLine": 50,
+         "team": {
+          "id": "17"
+         }
+        },
+        "end": {
+         "yardLine": 50,
+         "team": {
+          "id": "2"
+         }
+        }
+       },
+       "down": 1,
+       "yardLine": 42,
+       "distance": 10,
+       "downDistanceText": "1st & 10",
+       "shortDownDistanceText": "1st & 10",
+       "possessionText": "BUF 25",
+       "isRedZone": false,
+       "homeTimeouts": 3,
+       "awayTimeouts": 2,
+       "possession": "2"
+      }
+     }
+    ],
+    "status": {
+     "clock": 480.0,
+     "displayClock": "8:00",
+     "period": 3,
+     "type": {
+      "id": "2",
+      "name": "STATUS_IN_PROGRESS",
+      "state": "in",
+      "completed": false,
+      "description": "In Progress",
+      "detail": "8:00 - 3rd Quarter",
+      "shortDetail": "8:00 - 3rd"
+     },
+     "isTBDFlex": false
+    }
+   }
+  ]
+ },
+ "team": {
+  "team": {
+   "abbreviation": "BUF",
+   "alternateColor": "d50a0a",
+   "color": "00338d",
+   "displayName": "Buffalo Bills",
+   "id": "2",
+   "location": "Buffalo",
+   "name": "Bills",
+   "nextEvent": [
+    {
+     "id": "401873122",
+     "date": "2026-12-14T01:20Z",
+     "name": "Buffalo Bills at Green Bay Packers",
+     "shortName": "BUF @ GB",
+     "season": {
+      "year": 2026,
+      "displayName": "2026"
+     },
+     "seasonType": {
+      "id": "2",
+      "type": 2,
+      "name": "Regular Season",
+      "abbreviation": "reg"
+     },
+     "week": {
+      "number": 14,
+      "text": "Week 14"
+     },
+     "timeValid": true,
+     "competitions": [
+      {
+       "id": "401873122",
+       "date": "2026-12-14T01:20Z",
+       "type": {
+        "id": "1",
+        "text": "Standard",
+        "abbreviation": "STD",
+        "slug": "standard",
+        "type": "standard"
+       },
+       "timeValid": true,
+       "neutralSite": false,
+       "competitors": [
+        {
+         "id": "9",
+         "type": "team",
+         "order": 0,
+         "homeAway": "home",
+         "team": {
+          "id": "9",
+          "location": "Green Bay",
+          "abbreviation": "GB",
+          "displayName": "Green Bay Packers",
+          "shortDisplayName": "Packers"
+         }
+        },
+        {
+         "id": "2",
+         "type": "team",
+         "order": 1,
+         "homeAway": "away",
+         "team": {
+          "id": "2",
+          "location": "Buffalo",
+          "abbreviation": "BUF",
+          "displayName": "Buffalo Bills",
+          "shortDisplayName": "Bills"
+         }
+        }
+       ],
+       "broadcasts": [
+        {
+         "type": {
+          "id": "1",
+          "shortName": "TV"
+         },
+         "market": {
+          "id": "1",
+          "type": "National"
+         },
+         "media": {
+          "shortName": "NBC"
+         },
+         "lang": "en",
+         "region": "us",
+         "partnered": false
+        }
+       ],
+       "status": {
+        "clock": 0.0,
+        "displayClock": "0:00",
+        "period": 0,
+        "type": {
+         "id": "1",
+         "name": "STATUS_SCHEDULED",
+         "state": "pre",
+         "completed": false,
+         "description": "Scheduled",
+         "detail": "Sun, December 13th at 8:20 PM EST",
+         "shortDetail": "12/13 - 8:20 PM EST"
+        },
+        "isTBDFlex": false
+       }
+      }
+     ]
+    }
+   ],
+   "record": {
+    "items": [
+     {
+      "summary": "10-1",
+      "type": "total"
+     },
+     {
+      "description": "Home Record",
+      "summary": "5-1",
+      "type": "home"
+     },
+     {
+      "description": "Away Record",
+      "summary": "5-0",
+      "type": "road"
+     }
+    ]
+   },
+   "shortDisplayName": "Bills",
+   "slug": "buffalo-bills"
+  }
+ },
+ "summary": {
+  "header": {
+   "id": "401873105"
+  },
+  "scoringPlays": [
+   {
+    "id": "401873105300",
+    "type": {
+     "id": "67",
+     "text": "Passing Touchdown",
+     "abbreviation": "TD"
+    },
+    "text": "J.Allen pass to D.Kincaid for 5 yards, TOUCHDOWN.",
+    "awayScore": 14,
+    "homeScore": 0,
+    "period": {
+     "number": 3
+    },
+    "clock": {
+     "displayValue": "8:00"
+    },
+    "team": {
+     "id": "2",
+     "name": "Bills",
+     "abbreviation": "BUF",
+     "displayName": "Buffalo Bills",
+     "shortDisplayName": "Bills"
+    },
+    "scoringType": {
+     "name": "touchdown",
+     "displayName": "Touchdown",
+     "abbreviation": "TD"
+    }
+   },
+   {
+    "id": "401873105640",
+    "type": {
+     "id": "67",
+     "text": "Passing Touchdown",
+     "abbreviation": "TD"
+    },
+    "text": "M.Jones pass short middle to H.Henry for 12 yards, TOUCHDOWN. A.Borregales extra point is GOOD.",
+    "awayScore": 14,
+    "homeScore": 20,
+    "period": {
+     "number": 3
+    },
+    "clock": {
+     "displayValue": "8:00"
+    },
+    "team": {
+     "id": "17",
+     "name": "Patriots",
+     "abbreviation": "NE",
+     "displayName": "New England Patriots",
+     "shortDisplayName": "Patriots"
+    },
+    "scoringType": {
+     "name": "touchdown",
+     "displayName": "Touchdown",
+     "abbreviation": "TD"
+    }
+   }
+  ],
+  "drives": {
+   "previous": [
+    {
+     "id": "4018731053",
+     "description": "1 plays",
+     "team": {
+      "id": "2",
+      "name": "Bills",
+      "abbreviation": "BUF",
+      "displayName": "Buffalo Bills",
+      "shortDisplayName": "Bills"
+     },
+     "plays": [
+      {
+       "id": "401873105300",
+       "sequenceNumber": "30000",
+       "type": {
+        "id": "67",
+        "text": "Passing Touchdown",
+        "abbreviation": "TD"
+       },
+       "text": "J.Allen pass to D.Kincaid for 5 yards, TOUCHDOWN.",
+       "awayScore": 14,
+       "homeScore": 0,
+       "period": {
+        "number": 3
+       },
+       "clock": {
+        "displayValue": "8:00"
+       },
+       "scoringPlay": true,
+       "priority": false,
+       "wallclock": "2026-12-06T22:20:00Z",
+       "isPenalty": false,
+       "statYardage": 0,
+       "start": {
+        "down": 1,
+        "distance": 10,
+        "yardLine": 50,
+        "yardsToEndzone": 50,
+        "team": {
+         "id": "2"
+        }
+       },
+       "end": {
+        "down": -1,
+        "distance": 10,
+        "yardLine": 0,
+        "yardsToEndzone": 0,
+        "team": {
+         "id": "2"
+        }
+       },
+       "isTurnover": false,
+       "scoringType": {
+        "name": "touchdown",
+        "displayName": "Touchdown",
+        "abbreviation": "TD"
+       }
+      }
+     ]
+    },
+    {
+     "id": "4018731056",
+     "description": "1 plays",
+     "team": {
+      "id": "17",
+      "name": "Patriots",
+      "abbreviation": "NE",
+      "displayName": "New England Patriots",
+      "shortDisplayName": "Patriots"
+     },
+     "plays": [
+      {
+       "id": "401873105640",
+       "sequenceNumber": "64000",
+       "type": {
+        "id": "67",
+        "text": "Passing Touchdown",
+        "abbreviation": "TD"
+       },
+       "text": "M.Jones pass short middle to H.Henry for 12 yards, TOUCHDOWN. A.Borregales extra point is GOOD.",
+       "awayScore": 14,
+       "homeScore": 20,
+       "period": {
+        "number": 3
+       },
+       "clock": {
+        "displayValue": "8:00"
+       },
+       "scoringPlay": true,
+       "priority": false,
+       "wallclock": "2026-12-06T23:09:30Z",
+       "isPenalty": false,
+       "statYardage": 0,
+       "start": {
+        "down": 1,
+        "distance": 10,
+        "yardLine": 50,
+        "yardsToEndzone": 50,
+        "team": {
+         "id": "17"
+        }
+       },
+       "end": {
+        "down": -1,
+        "distance": 10,
+        "yardLine": 0,
+        "yardsToEndzone": 0,
+        "team": {
+         "id": "17"
+        }
+       },
+       "isTurnover": false,
+       "scoringType": {
+        "name": "touchdown",
+        "displayName": "Touchdown",
+        "abbreviation": "TD"
+       }
+      }
+     ]
+    }
+   ],
+   "current": {
+    "id": "4018731051555",
+    "description": "1 plays",
+    "team": {
+     "id": "17",
+     "name": "Patriots",
+     "abbreviation": "NE",
+     "displayName": "New England Patriots",
+     "shortDisplayName": "Patriots"
+    },
+    "plays": [
+     {
+      "id": "401873105655",
+      "sequenceNumber": "65500",
+      "type": {
+       "id": "53",
+       "text": "Kickoff",
+       "abbreviation": "K"
+      },
+      "text": "T.Bass kicks 65 yards from BUF 35 to end zone, Touchback.",
+      "awayScore": 0,
+      "homeScore": 0,
+      "period": {
+       "number": 3
+      },
+      "clock": {
+       "displayValue": "8:00"
+      },
+      "scoringPlay": false,
+      "priority": false,
+      "wallclock": "2026-12-06T23:09:55Z",
+      "isPenalty": false,
+      "statYardage": 0,
+      "start": {
+       "down": 1,
+       "distance": 10,
+       "yardLine": 50,
+       "yardsToEndzone": 50,
+       "team": {
+        "id": "2"
+       }
+      },
+      "end": {
+       "down": 1,
+       "distance": 10,
+       "yardLine": 50,
+       "yardsToEndzone": 50,
+       "possessionText": "NE 50",
+       "team": {
+        "id": "17"
+       }
+      },
+      "isTurnover": false
+     }
+    ]
+   }
+  }
+ },
+ "expected": {
+  "v": 1,
+  "state": "in",
+  "home": false,
+  "next": {
+   "day": "SUN 12/13",
+   "time": "8:20 PM",
+   "opp": "AT PACKERS",
+   "tv": "NBC",
+   "kickoff": 1797211200
+  },
+  "poll": 10,
+  "buf": {
+   "rec": "10-1",
+   "score": 14,
+   "to": 2
+  },
+  "opp": {
+   "abbr": "NE",
+   "name": "PATRIOTS",
+   "bg": "C60C30",
+   "fg": "FFFFFF",
+   "score": 20,
+   "to": 3
+  },
+  "q": "Q3",
+  "clock": "8:00",
+  "poss": "BUF",
+  "dd": "1ST & 10",
+  "spot": "BUF 25",
+  "redzone": false,
+  "event": null
+ }
+}

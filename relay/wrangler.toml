@@ -1,0 +1,16 @@
+name = "bills-board-relay"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+
+[vars]
+# Firmware OTA manifest stub (served at /firmware/beta.json and /firmware/stable.json).
+# Update these when a GitHub release is published (phase 5).
+FW_BETA_VERSION = "0.0.0"
+FW_STABLE_VERSION = "0.0.0"
+FW_REPO = "RobP614/bills-board"
+FW_BETA_SHA256 = ""
+FW_STABLE_SHA256 = ""
+
+# Dev-only toggle for GET /bills?mock=<name>. Set to "false" (or remove) to disable the mock
+# endpoint once the firmware no longer needs it.
+ALLOW_MOCK = "true"

@@ -1,0 +1,466 @@
+/**
+ * Pure mapping: ESPN payloads -> BillsResponse (SPEC §4). No I/O; never throws on missing fields.
+ * ESPN field shapes: see test/fixtures/FIELD_NOTES.md.
+ */
+import { DEFAULT_OPP_COLORS, opponentColors } from "./colors";
+import type { BillsInputs, BillsResponse, EventType, GameState, Json } from "./types";
+
+/** An event is only announced while its play is at most this old (seconds). */
+export const EVENT_WINDOW_S = 240;
+
+const BUF_ABBR = "BUF";
+const BUF_ID = "2";
+const HOUR_MS = 3_600_000;
+/** Tolerated wallclock skew (play timestamp slightly in the future), seconds. */
+const FUTURE_SKEW_S = 60;
+/** Plays without a wallclock only qualify if among this many most-recent plays. */
+const NO_WALLCLOCK_TAIL = 6;
+
+const POLL = { in: 10, preSoon: 60, pre: 900, post: 900, none: 21600 } as const;
+
+const TAKEAWAY_RE = /interception|fumble recovery \(opponent\)|opp fumble recovery|fumble return/i;
+
+// ---------------------------------------------------------------------------------------------
+// Small guarded readers
+
+function arr(v: unknown): Json[] {
+  return Array.isArray(v) ? v : v && typeof v === "object" ? [v] : [];
+}
+
+function str(v: unknown, def = ""): string {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  return def;
+}
+
+/** Number from number | numeric string | {value} | {displayValue} (scoreboard vs team/schedule). */
+function num(v: unknown, def = 0): number {
+  if (typeof v === "number") return Number.isFinite(v) ? v : def;
+  if (typeof v === "string") {
+    const n = Number(v);
+    return v.trim() !== "" && Number.isFinite(n) ? n : def;
+  }
+  if (v && typeof v === "object") {
+    const o = v as Json;
+    return num(o.value ?? o.displayValue, def);
+  }
+  return def;
+}
+
+function parseMs(v: unknown): number | null {
+  if (typeof v !== "string" || !v) return null;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Event / competitor helpers
+
+function isBufCompetitor(c: Json): boolean {
+  return c?.team?.abbreviation === BUF_ABBR || str(c?.id) === BUF_ID || str(c?.team?.id) === BUF_ID;
+}
+
+function competitionOf(ev: Json): Json {
+  return arr(ev?.competitions)[0] ?? {};
+}
+
+function competitorsOf(ev: Json): Json[] {
+  return arr(competitionOf(ev).competitors);
+}
+
+function statusOf(ev: Json): Json {
+  return competitionOf(ev).status ?? ev?.status ?? {};
+}
+
+function stateOf(status: Json): "pre" | "in" | "post" {
+  const s = str(status?.type?.state);
+  if (s === "pre" || s === "in" || s === "post") return s;
+  const name = str(status?.type?.name).toUpperCase();
+  if (/FINAL|POSTPONED|CANCELED|CANCELLED|FORFEIT/.test(name) || status?.type?.completed === true) return "post";
+  if (/PROGRESS|HALFTIME|END_PERIOD|OVERTIME|DELAY|SUSPEND/.test(name)) return "in";
+  return "pre";
+}
+
+/** pre | in | post for an event from any ESPN endpoint (used to decide what else to fetch). */
+export function gameStateOf(ev: Json): "pre" | "in" | "post" {
+  return stateOf(statusOf(ev));
+}
+
+function isHalftime(status: Json): boolean {
+  return (
+    str(status?.type?.name).toUpperCase() === "STATUS_HALFTIME" || /half/i.test(str(status?.type?.shortDetail))
+  );
+}
+
+function recordOf(competitor: Json): string {
+  const recs = arr(competitor?.records);
+  const total = recs.find((r) => r?.type === "total" || r?.name === "overall");
+  const s = str(total?.summary) || str(recs[0]?.summary);
+  if (s) return s;
+  // summary-endpoint shape: `record: [{type, summary}]`
+  const rec2 = arr(competitor?.record);
+  return str(rec2.find((r) => r?.type === "total")?.summary) || str(rec2[0]?.summary);
+}
+
+function teamRecord(team: Json): string {
+  const items = arr(team?.team?.record?.items);
+  return str(items.find((r) => r?.type === "total")?.summary) || str(items[0]?.summary);
+}
+
+function oppName(team: Json): string {
+  return (
+    str(team?.name) ||
+    str(team?.nickname) ||
+    str(team?.shortDisplayName) ||
+    str(team?.displayName) ||
+    str(team?.location) ||
+    str(team?.abbreviation)
+  ).toUpperCase();
+}
+
+interface BufEventPick {
+  event: Json;
+  buf: Json | undefined;
+  opp: Json | undefined;
+}
+
+/** BUF event in a scoreboard: prefer `in`, then the one nearest to now. */
+export function findBufEvent(scoreboard: Json, nowMs: number): BufEventPick | null {
+  const matches = arr(scoreboard?.events).filter((e) => competitorsOf(e).some(isBufCompetitor));
+  if (!matches.length) return null;
+  const dist = (e: Json) => Math.abs((parseMs(competitionOf(e).date ?? e?.date) ?? nowMs) - nowMs);
+  matches.sort((a, b) => {
+    const ai = stateOf(statusOf(a)) === "in" ? 0 : 1;
+    const bi = stateOf(statusOf(b)) === "in" ? 0 : 1;
+    return ai - bi || dist(a) - dist(b);
+  });
+  const event = matches[0];
+  const comps = competitorsOf(event);
+  return { event, buf: comps.find(isBufCompetitor), opp: comps.find((c) => !isBufCompetitor(c)) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Next game
+
+export interface GameInfo {
+  id: string;
+  kickoffMs: number;
+  home: boolean;
+  oppAbbr: string;
+  oppName: string;
+  tv: string;
+  state: "pre" | "in" | "post";
+}
+
+function shortTv(name: string): string {
+  const u = name.trim().toUpperCase().split("/")[0].trim();
+  if (!u) return "";
+  if (u.includes("PRIME")) return "PRIME";
+  if (u.includes("NFL NETWORK") || u === "NFLN") return "NFLN";
+  return u.slice(0, 8);
+}
+
+function tvOf(ev: Json): string {
+  const comp = competitionOf(ev);
+  for (const b of arr(comp.broadcasts)) {
+    const n = str(arr(b?.names)[0]) || str(b?.media?.shortName) || str(b?.shortName) || str(b?.name);
+    if (n) return shortTv(n);
+  }
+  for (const g of arr(comp.geoBroadcasts ?? ev?.geoBroadcasts)) {
+    const n = str(g?.media?.shortName);
+    if (n) return shortTv(n);
+  }
+  return shortTv(str(ev?.broadcast) || str(comp.broadcast));
+}
+
+export function parseGame(ev: Json): GameInfo | null {
+  const comp = competitionOf(ev);
+  const kickoffMs = parseMs(comp.date ?? ev?.date);
+  if (kickoffMs === null) return null;
+  const comps = competitorsOf(ev);
+  const buf = comps.find(isBufCompetitor);
+  const opp = comps.find((c) => !isBufCompetitor(c));
+  if (!opp) return null;
+  const home = buf ? buf.homeAway === "home" : opp.homeAway === "away";
+  return {
+    id: str(ev?.id) || str(comp.id),
+    kickoffMs,
+    home,
+    oppAbbr: str(opp?.team?.abbreviation).toUpperCase(),
+    oppName: oppName(opp?.team),
+    tv: tvOf(ev),
+    state: stateOf(statusOf(ev)),
+  };
+}
+
+/**
+ * Next scheduled (pre) Bills game from the team capture (`team.nextEvent[]`) or, failing that, the
+ * schedule capture. `excludeId` is the current game (never its own "next").
+ */
+export function findNextGame(team: Json, schedule: Json, excludeId: string | null): GameInfo | null {
+  const usable = (g: GameInfo | null): g is GameInfo => !!g && g.state === "pre" && g.id !== excludeId;
+  for (const ev of arr(team?.team?.nextEvent)) {
+    const g = parseGame(ev);
+    if (usable(g)) return g;
+  }
+  const games = arr(schedule?.events)
+    .map(parseGame)
+    .filter(usable)
+    .sort((a, b) => a.kickoffMs - b.kickoffMs);
+  return games[0] ?? null;
+}
+
+let nyFormatter: Intl.DateTimeFormat | undefined;
+
+function formatKickoff(ms: number): { day: string; time: string } {
+  nyFormatter ??= new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+  const p: Record<string, string> = {};
+  for (const part of nyFormatter.formatToParts(new Date(ms))) p[part.type] = part.value;
+  return {
+    day: `${(p.weekday ?? "").toUpperCase()} ${p.month}/${p.day}`,
+    time: `${p.hour}:${p.minute} ${(p.dayPeriod ?? "").toUpperCase()}`,
+  };
+}
+
+function nextOut(g: GameInfo | null): BillsResponse["next"] {
+  if (!g) return null;
+  const { day, time } = formatKickoff(g.kickoffMs);
+  return {
+    day,
+    time,
+    opp: `${g.home ? "VS" : "AT"} ${g.oppName}`,
+    tv: g.tv,
+    kickoff: Math.floor(g.kickoffMs / 1000),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Events
+
+interface EventOut {
+  id: string;
+  type: EventType;
+}
+
+function classifyScore(typeText: string, scoringTypeName: string): "TD" | "FG" | "SAFETY" | null {
+  if (/touchdown/i.test(typeText) || scoringTypeName === "touchdown") return "TD";
+  if (/field goal good/i.test(typeText) || scoringTypeName === "field-goal") return "FG";
+  if (/safety/i.test(typeText) || scoringTypeName === "safety") return "SAFETY";
+  return null;
+}
+
+/** Numeric id suffix after the game id, scaled like ESPN's sequenceNumber (id suffix x 100). */
+function seqFromId(id: string, gameId: string): number {
+  const tail = gameId && id.startsWith(gameId) ? id.slice(gameId.length) : id.replace(/\D/g, "").slice(-6);
+  const n = Number(tail);
+  return Number.isFinite(n) ? n * 100 : 0;
+}
+
+interface PlayRef {
+  id: string;
+  seq: number;
+  wallMs: number | null;
+  typeText: string;
+  startTeam: string;
+  endTeam: string;
+}
+
+function flattenPlays(summary: Json, gameId: string): PlayRef[] {
+  const drives = [...arr(summary?.drives?.previous), ...arr(summary?.drives?.current)];
+  const plays: PlayRef[] = [];
+  for (const d of drives) {
+    for (const p of arr(d?.plays)) {
+      const id = str(p?.id);
+      if (!id) continue;
+      plays.push({
+        id,
+        seq: num(p?.sequenceNumber, NaN) || seqFromId(id, gameId),
+        wallMs: parseMs(p?.wallclock),
+        typeText: str(p?.type?.text),
+        startTeam: str(p?.start?.team?.id),
+        endTeam: str(p?.end?.team?.id),
+      });
+    }
+  }
+  return plays;
+}
+
+function summaryUsable(summary: Json): boolean {
+  return Array.isArray(summary?.scoringPlays) || !!summary?.drives;
+}
+
+function eventFromSummary(summary: Json, gameId: string, bufId: string, nowMs: number): EventOut | null {
+  const plays = flattenPlays(summary, gameId);
+  const byId = new Map(plays.map((p) => [p.id, p]));
+
+  interface Cand {
+    id: string;
+    type: EventType;
+    seq: number;
+    wallMs: number | null;
+  }
+  const cands = new Map<string, Cand>();
+
+  for (const sp of arr(summary?.scoringPlays)) {
+    const id = str(sp?.id);
+    if (!id || str(sp?.team?.id) !== bufId) continue;
+    const type = classifyScore(str(sp?.type?.text), str(sp?.scoringType?.name));
+    if (!type) continue;
+    const ref = byId.get(id);
+    cands.set(id, { id, type, seq: ref?.seq ?? seqFromId(id, gameId), wallMs: ref?.wallMs ?? null });
+  }
+  for (const p of plays) {
+    // TD beats TAKEAWAY for pick-sixes: never overwrite a scoring candidate.
+    if (cands.has(p.id)) continue;
+    if (p.startTeam && p.startTeam !== bufId && p.endTeam === bufId && TAKEAWAY_RE.test(p.typeText)) {
+      cands.set(p.id, { id: p.id, type: "TAKEAWAY", seq: p.seq, wallMs: p.wallMs });
+    }
+  }
+
+  let best: Cand | null = null;
+  for (const c of cands.values()) if (!best || c.seq > best.seq) best = c;
+  if (!best) return null;
+
+  if (best.wallMs !== null) {
+    const ageS = (nowMs - best.wallMs) / 1000;
+    return ageS <= EVENT_WINDOW_S && ageS >= -FUTURE_SKEW_S ? { id: best.id, type: best.type } : null;
+  }
+  // No wallclock: only if it is among the last few plays of the game.
+  if (!plays.length) return null;
+  const seqs = plays.map((p) => p.seq).sort((a, b) => a - b);
+  const threshold = seqs[Math.max(0, seqs.length - NO_WALLCLOCK_TAIL)];
+  return best.seq >= threshold ? { id: best.id, type: best.type } : null;
+}
+
+/** Fallback when the summary is unavailable: classify the scoreboard's situation.lastPlay. */
+function eventFromLastPlay(situation: Json, bufId: string): EventOut | null {
+  const lp = situation?.lastPlay;
+  const id = str(lp?.id);
+  if (!id) return null;
+  const typeText = str(lp?.type?.text);
+  const teamId = str(lp?.team?.id);
+  if (teamId === bufId) {
+    const t = classifyScore(typeText, "") ?? (num(lp?.scoreValue) === 6 ? "TD" : null);
+    if (t) return { id, type: t };
+  }
+  const start = str(lp?.start?.team?.id);
+  const end = str(lp?.end?.team?.id);
+  if (start && start !== bufId && end === bufId && TAKEAWAY_RE.test(typeText)) return { id, type: "TAKEAWAY" };
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Build
+
+/** Valid, neutral body used when there is no data at all (and as the base for state "none"). */
+export function emptyResponse(nowMs: number): BillsResponse {
+  return {
+    v: 1,
+    state: "none",
+    buf: { score: 0, to: 0, rec: "" },
+    opp: { abbr: "", name: "", score: 0, to: 0, ...DEFAULT_OPP_COLORS },
+    home: false,
+    q: "",
+    clock: "",
+    poss: null,
+    dd: "",
+    spot: "",
+    redzone: false,
+    event: null,
+    next: null,
+    poll: POLL.none,
+    ts: Math.floor(nowMs / 1000),
+  };
+}
+
+export function buildBills(inputs: BillsInputs, nowMs: number): BillsResponse {
+  const { scoreboard, team, schedule, summary } = inputs ?? ({} as BillsInputs);
+  const out = emptyResponse(nowMs);
+  const pick = findBufEvent(scoreboard, nowMs);
+
+  if (!pick) {
+    // Bye week / no game on this scoreboard: still show the next game and our record.
+    const next = findNextGame(team, schedule, null);
+    out.buf.rec = teamRecord(team);
+    out.next = nextOut(next);
+    if (next) {
+      out.opp.abbr = next.oppAbbr;
+      out.opp.name = next.oppName;
+      out.home = next.home;
+    }
+    return out;
+  }
+
+  const { event, buf, opp } = pick;
+  const comp = competitionOf(event);
+  const status = statusOf(event);
+  const state: GameState = stateOf(status);
+  const bufId = str(buf?.id) || BUF_ID;
+  const oppId = str(opp?.id);
+  const gameId = str(event?.id) || str(comp.id);
+  const situation: Json = comp.situation ?? null;
+  const half = state === "in" && isHalftime(status);
+
+  out.state = state;
+  out.home = buf?.homeAway === "home";
+  out.buf.score = num(buf?.score);
+  out.buf.rec = recordOf(buf) || teamRecord(team);
+  out.opp.abbr = str(opp?.team?.abbreviation).toUpperCase();
+  out.opp.name = oppName(opp?.team);
+  out.opp.score = num(opp?.score);
+  Object.assign(out.opp, opponentColors(opp?.team?.color, opp?.team?.alternateColor));
+
+  // Timeouts: from situation when live; otherwise 3 before/at the start of a game, 0 once over.
+  const defaultTo = state === "post" ? 0 : 3;
+  const toFor = (c: Json) => num(situation?.[c?.homeAway === "home" ? "homeTimeouts" : "awayTimeouts"], defaultTo);
+  out.buf.to = toFor(buf);
+  out.opp.to = toFor(opp);
+
+  // Quarter / clock
+  if (state === "post") out.q = "FINAL";
+  else if (state === "in") {
+    const period = num(status?.period, 1);
+    out.q = half ? "HALF" : period >= 5 ? "OT" : `Q${Math.max(1, Math.floor(period))}`;
+    out.clock = half ? "" : str(status?.displayClock);
+  }
+
+  // Situation (live only; absent otherwise)
+  if (state === "in" && situation) {
+    const poss = str(situation.possession?.id ?? situation.possession);
+    out.poss = poss && poss === bufId ? "BUF" : poss && poss === oppId ? "OPP" : null;
+    out.dd = str(situation.shortDownDistanceText).toUpperCase().slice(0, 10);
+    out.spot = str(situation.possessionText).toUpperCase().slice(0, 6);
+    out.redzone = situation.isRedZone === true && out.poss === "BUF";
+  }
+
+  // Next game
+  const current = parseGame(event);
+  out.next = nextOut(state === "pre" && current ? current : findNextGame(team, schedule, gameId));
+
+  // Poll interval
+  if (state === "in") out.poll = POLL.in;
+  else if (state === "post") out.poll = POLL.post;
+  else {
+    const kick = current?.kickoffMs;
+    out.poll = kick !== undefined && kick - nowMs <= 3 * HOUR_MS ? POLL.preSoon : POLL.pre;
+  }
+
+  // Event
+  if (state === "post") {
+    if (out.buf.score > out.opp.score) out.event = { id: `${gameId}-final`, type: "WIN" };
+  } else if (state === "in") {
+    out.event = summaryUsable(summary)
+      ? eventFromSummary(summary, gameId, bufId, nowMs)
+      : eventFromLastPlay(situation, bufId);
+  }
+
+  return out;
+}

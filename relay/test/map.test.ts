@@ -1,0 +1,268 @@
+import { describe, expect, it } from "vitest";
+import { EVENT_WINDOW_S, buildBills, emptyResponse, findNextGame } from "../src/map";
+import { caseByName, cases, expectValidContract } from "./helpers";
+import type { Case } from "./helpers";
+import type { Json } from "../src/types";
+
+import espnScoreboard from "./fixtures/espn-scoreboard-raw.json";
+import espnScoreboardLoss from "./fixtures/espn-scoreboard-20261004-loss-raw.json";
+import espnScoreboardWin from "./fixtures/espn-scoreboard-20261126-win-raw.json";
+import espnTeam from "./fixtures/espn-team-buf-raw.json";
+import espnSchedule from "./fixtures/espn-schedule-buf-raw.json";
+import summaryHou from "./fixtures/espn-summary-buf-hou-401872660-raw.json";
+import summaryNeBuf from "./fixtures/espn-summary-ne-buf-401872971-raw.json";
+import summaryLive from "./fixtures/espn-summary-live-401873096-raw.json";
+
+const run = (c: Case, nowMs = Date.parse(c.now)) =>
+  buildBills({ scoreboard: c.scoreboard, team: c.team, summary: c.summary }, nowMs);
+
+describe("fixture cases", () => {
+  const entries = Object.entries(cases);
+
+  it("has all required cases", () => {
+    const names = entries.map(([p]) => p.replace(/^.*\/(.+)\.json$/, "$1")).sort();
+    expect(names).toEqual(
+      [
+        "pregame-gameday", "pregame-week", "live-bills-ball", "live-opp-ball", "redzone", "opp-redzone", "halftime", "bills-td",
+        "bills-td-old", "bills-fg", "bills-safety", "takeaway-int", "takeaway-fumble", "opp-td", "opp-int", "overtime", "final-win",
+        "final-loss", "bye-week", "summary-missing",
+      ].sort(),
+    );
+  });
+
+  for (const [path, c] of entries) {
+    const name = path.replace(/^.*\/(.+)\.json$/, "$1");
+    it(`${name}: matches expected and honors the contract`, () => {
+      const out = run(c);
+      expect(out).toMatchObject(c.expected);
+      expect(out.ts).toBe(Math.floor(Date.parse(c.now) / 1000));
+      expectValidContract(out);
+    });
+  }
+});
+
+describe("real ESPN captures", () => {
+  const boards: Array<[string, Json, string]> = [
+    ["current scoreboard", espnScoreboard, "2026-12-03T23:30:00Z"],
+    ["current scoreboard (mid-game clock)", espnScoreboard, "2026-12-04T03:30:00Z"],
+    ["loss scoreboard", espnScoreboardLoss, "2026-10-04T21:00:00Z"],
+    ["win scoreboard", espnScoreboardWin, "2026-11-27T04:30:00Z"],
+  ];
+
+  for (const [label, scoreboard, now] of boards) {
+    it(`${label}: does not throw and returns a valid shape (with and without team/schedule)`, () => {
+      for (const inputs of [
+        { scoreboard, team: espnTeam },
+        { scoreboard },
+        { scoreboard, team: espnTeam, schedule: espnSchedule },
+      ]) {
+        expectValidContract(buildBills(inputs, Date.parse(now)));
+      }
+    });
+  }
+
+  it("current scoreboard: BUF @ NE is pre (BUF is not the live KC @ LAR game)", () => {
+    const out = buildBills({ scoreboard: espnScoreboard, team: espnTeam }, Date.parse("2026-12-03T23:30:00Z"));
+    expect(out.state).toBe("pre");
+    expect(out.opp.abbr).toBe("NE");
+    expect(out.poll).toBe(900);
+  });
+
+  it("current scoreboard without the BUF event (live KC @ LAR remains): state none", () => {
+    const sb = structuredClone(espnScoreboard) as Json;
+    sb.events = sb.events.filter((e: Json) => !/BUF/.test(e.shortName));
+    expect(sb.events.some((e: Json) => e.shortName === "KC @ LAR")).toBe(true);
+    const out = buildBills({ scoreboard: sb, team: espnTeam }, Date.parse("2026-12-03T23:30:00Z"));
+    expect(out.state).toBe("none");
+    expect(out.poll).toBe(21600);
+    expect(out.next?.opp).toBe("AT PATRIOTS");
+    expect(out.buf.rec).toBe("10-1");
+  });
+
+  it("schedule fallback gives the same next game when the team capture has no nextEvent", () => {
+    const team = structuredClone(espnTeam) as Json;
+    delete team.team.nextEvent;
+    expect(findNextGame(team, undefined, null)).toBeNull();
+    const out = buildBills(
+      { scoreboard: { events: [] }, team, schedule: espnSchedule },
+      Date.parse("2026-12-03T23:30:00Z"),
+    );
+    expect(out.next).toMatchObject({ day: "SUN 12/6", time: "4:25 PM", opp: "AT PATRIOTS", tv: "CBS", kickoff: 1796592300 });
+  });
+
+  it("shortens Prime Video to PRIME", () => {
+    const team = structuredClone(espnTeam) as Json;
+    team.team.nextEvent[0].competitions[0].broadcasts[0].media.shortName = "Prime Video";
+    const out = buildBills({ scoreboard: { events: [] }, team }, 0);
+    expect(out.next?.tv).toBe("PRIME");
+  });
+});
+
+describe("robustness", () => {
+  const junk: unknown[] = [undefined, null, {}, [], "x", 42, { events: null }, { events: [null, 1, {}] }, { events: [{ competitions: [] }] }];
+  for (const [i, scoreboard] of junk.entries()) {
+    it(`junk scoreboard #${i} never throws`, () => {
+      expectValidContract(buildBills({ scoreboard, team: junk[(i + 3) % junk.length] as Json }, 1_700_000_000_000));
+    });
+  }
+
+  it("missing inputs object", () => {
+    expectValidContract(buildBills(undefined as never, 0));
+  });
+
+  it("emptyResponse is valid", () => {
+    expectValidContract(emptyResponse(0));
+  });
+
+  it("a live game with scrambled fields still returns a valid body", () => {
+    const c = caseByName("live-bills-ball");
+    const comp = c.scoreboard.events[0].competitions[0];
+    comp.competitors[0].score = { value: "x" };
+    comp.competitors[1].records = "nope";
+    comp.situation = { possession: { id: "2" }, shortDownDistanceText: 5, possessionText: null, isRedZone: "yes" };
+    comp.status.period = "three";
+    const out = run(c);
+    expectValidContract(out);
+    expect(out.state).toBe("in");
+    expect(out.poss).toBe("BUF");
+    expect(out.redzone).toBe(false);
+  });
+
+  it("truncates long dd / spot", () => {
+    const c = caseByName("live-bills-ball");
+    const sit = c.scoreboard.events[0].competitions[0].situation;
+    sit.shortDownDistanceText = "2nd & Goal at the opponent one";
+    sit.possessionText = "Jacksonville 1";
+    const out = run(c);
+    expect(out.dd).toBe("2ND & GOAL");
+    expect(out.spot).toBe("JACKSO");
+  });
+
+  it("prefers the in-progress BUF event when several are present", () => {
+    const live = caseByName("live-bills-ball");
+    const pre = caseByName("pregame-gameday");
+    const out = buildBills(
+      { scoreboard: { events: [pre.scoreboard.events[0], live.scoreboard.events[0]] }, team: live.team },
+      Date.parse(live.now),
+    );
+    expect(out.state).toBe("in");
+  });
+});
+
+describe("event rules", () => {
+  const tdCase = () => {
+    const c = caseByName("bills-td");
+    const tdPlay = c.summary.drives.previous[0].plays.find((p: Json) => p.scoringPlay);
+    return { c, tdPlay };
+  };
+
+  it("test helper finds the TD play", () => {
+    expect(tdCase().tdPlay.id).toBe("401873105640");
+  });
+
+  it(`TD is emitted up to ${EVENT_WINDOW_S}s after its wallclock, not later`, () => {
+    const { c, tdPlay } = tdCase();
+    const wall = Date.parse(tdPlay.wallclock);
+    expect(run(c, wall + EVENT_WINDOW_S * 1000).event).toEqual({ id: tdPlay.id, type: "TD" });
+    expect(run(c, wall + (EVENT_WINDOW_S + 1) * 1000).event).toBeNull();
+  });
+
+  it("pick-six: a play that is both TD and TAKEAWAY is a TD", () => {
+    const { c, tdPlay } = tdCase();
+    tdPlay.type = { id: "0", text: "Interception Return Touchdown" };
+    tdPlay.start.team.id = "17"; // opponent had the ball
+    tdPlay.end.team.id = "2";
+    expect(run(c).event).toEqual({ id: tdPlay.id, type: "TD" });
+  });
+
+  it("without wallclock, only plays among the last 6 qualify", () => {
+    const { c, tdPlay } = tdCase();
+    delete tdPlay.wallclock;
+    expect(run(c).event).toEqual({ id: tdPlay.id, type: "TD" }); // 4 plays total
+    const cur = c.summary.drives.current.plays;
+    for (let i = 0; i < 6; i++) {
+      cur.push({ ...cur[0], id: `401873105${700 + i}`, sequenceNumber: `${700 + i}00`, type: { id: "5", text: "Rush" } });
+    }
+    expect(run(c).event).toBeNull();
+  });
+
+  it("most recent candidate wins by numeric sequence (not string order)", () => {
+    const c = caseByName("takeaway-int");
+    const now = Date.parse(c.now);
+    // Add an older (smaller number, longer string-sorting trap) Bills FG inside the window.
+    const fg = {
+      id: "4018731059", sequenceNumber: "900", type: { id: "59", text: "Field Goal Good" }, text: "FG", period: { number: 3 },
+      clock: { displayValue: "9:00" }, scoringPlay: true, wallclock: new Date(now - 100_000).toISOString().replace(/\.\d+Z$/, "Z"),
+      start: { team: { id: "2" } }, end: { team: { id: "2" } }, scoringType: { name: "field-goal" },
+    };
+    c.summary.drives.previous.push({ id: "x", team: { id: "2" }, plays: [fg] });
+    c.summary.scoringPlays.push({ id: fg.id, type: fg.type, team: { id: "2" }, scoringType: fg.scoringType });
+    expect(run(c).event).toMatchObject({ type: "TAKEAWAY" }); // seq 66000 > 900
+  });
+
+  it("summary lacking drives/scoringPlays falls back to lastPlay", () => {
+    const c = caseByName("summary-missing");
+    c.summary = { header: { id: "401873105" } };
+    expect(run(c).event).toEqual({ id: "4018731051234", type: "TD" });
+  });
+
+  it("lastPlay fallback classifies FG, safety and takeaways; ignores opponent scores", () => {
+    const base = () => caseByName("summary-missing");
+    const withLp = (lp: Json) => {
+      const c = base();
+      c.scoreboard.events[0].competitions[0].situation.lastPlay = { id: "99", ...lp };
+      return run(c).event;
+    };
+    expect(withLp({ type: { text: "Field Goal Good" }, team: { id: "2" } })).toEqual({ id: "99", type: "FG" });
+    expect(withLp({ type: { text: "Safety" }, team: { id: "2" } })).toEqual({ id: "99", type: "SAFETY" });
+    expect(
+      withLp({ type: { text: "Pass Interception Return" }, team: { id: "2" }, start: { team: { id: "17" } }, end: { team: { id: "2" } } }),
+    ).toEqual({ id: "99", type: "TAKEAWAY" });
+    expect(withLp({ type: { text: "Passing Touchdown" }, team: { id: "17" } })).toBeNull();
+    expect(
+      withLp({ type: { text: "Pass Interception Return" }, team: { id: "17" }, start: { team: { id: "2" } }, end: { team: { id: "17" } } }),
+    ).toBeNull();
+  });
+});
+
+describe("real ESPN summaries (BUF @ HOU 401872660)", () => {
+  // Live scoreboard shape with the game id swapped, so play ids / wallclocks come from the real summary.
+  // The summary is truncated to plays that had happened by `atIso`, as it would have been live.
+  const at = (full: Json, gameId: string, atIso: string) => {
+    const c = caseByName("live-bills-ball");
+    c.scoreboard.events[0].id = gameId;
+    const summary = structuredClone(full) as Json;
+    const seen = new Set<string>();
+    for (const d of summary.drives.previous) {
+      d.plays = d.plays.filter((p: Json) => !p.wallclock || Date.parse(p.wallclock) <= Date.parse(atIso));
+      for (const p of d.plays) seen.add(p.id);
+    }
+    summary.drives.previous = summary.drives.previous.filter((d: Json) => d.plays.length);
+    summary.scoringPlays = summary.scoringPlays.filter((sp: Json) => seen.has(sp.id));
+    return buildBills({ scoreboard: c.scoreboard, team: c.team, summary }, Date.parse(atIso));
+  };
+  const plusS = (iso: string, s: number) => new Date(Date.parse(iso) + s * 1000).toISOString();
+
+  it("Bills passing TD (real play 4018726601885) 30 s after its wallclock", () => {
+    expect(at(summaryHou, "401872660", plusS("2026-09-13T18:22:12Z", 30)).event).toEqual({ id: "4018726601885", type: "TD" });
+  });
+
+  it("Bills field goal (real play 401872660449)", () => {
+    expect(at(summaryHou, "401872660", plusS("2026-09-13T17:18:37Z", 10)).event).toEqual({ id: "401872660449", type: "FG" });
+  });
+
+  it("Sack Opp Fumble Recovery (real play 4018726604486) is a TAKEAWAY", () => {
+    expect(at(summaryHou, "401872660", plusS("2026-09-13T20:17:16Z", 10)).event).toEqual({ id: "4018726604486", type: "TAKEAWAY" });
+  });
+
+  it("opponent scores and own-fumble recoveries are not events", () => {
+    // HOU TD 4018726602081 at 18:29:35Z, Bills own fumble recovery 4018726603768 at 19:49:30Z
+    expect(at(summaryHou, "401872660", plusS("2026-09-13T18:29:35Z", 10)).event).toBeNull();
+    expect(at(summaryHou, "401872660", plusS("2026-09-13T19:49:30Z", 10)).event).toBeNull();
+  });
+
+  it("other real summaries map without throwing", () => {
+    expectValidContract(at(summaryNeBuf, "401872971", "2026-10-04T18:00:00Z"));
+    expectValidContract(at(summaryLive, "401873096", "2026-12-04T03:30:00Z"));
+  });
+});

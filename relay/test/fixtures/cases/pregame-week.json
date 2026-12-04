@@ -1,0 +1,686 @@
+{
+ "description": "Real week-13 scoreboard (KC@LAR live, BUF@NE pre, CAR@MIN pre) + real team capture, Thursday before: pre, poll 900.",
+ "now": "2026-12-03T23:30:00Z",
+ "scoreboard": {
+  "week": {
+   "number": 13
+  },
+  "season": {
+   "year": 2026,
+   "type": 2
+  },
+  "events": [
+   {
+    "id": "401873096",
+    "date": "2026-12-04T01:15Z",
+    "name": "Kansas City Chiefs at Los Angeles Rams",
+    "shortName": "KC @ LAR",
+    "season": {
+     "year": 2026,
+     "type": 2,
+     "slug": "regular-season"
+    },
+    "week": {
+     "number": 13
+    },
+    "competitions": [
+     {
+      "id": "401873096",
+      "date": "2026-12-04T01:15Z",
+      "type": {
+       "id": "1",
+       "abbreviation": "STD"
+      },
+      "timeValid": true,
+      "neutralSite": false,
+      "conferenceCompetition": false,
+      "playByPlayAvailable": true,
+      "recent": true,
+      "competitors": [
+       {
+        "id": "14",
+        "type": "team",
+        "order": 0,
+        "homeAway": "home",
+        "team": {
+         "id": "14",
+         "location": "Los Angeles",
+         "name": "Rams",
+         "abbreviation": "LAR",
+         "displayName": "Los Angeles Rams",
+         "shortDisplayName": "Rams",
+         "color": "003594",
+         "alternateColor": "ffd100"
+        },
+        "score": "10",
+        "linescores": [
+         {
+          "value": 0.0,
+          "displayValue": "0",
+          "period": 1
+         },
+         {
+          "value": 7.0,
+          "displayValue": "7",
+          "period": 2
+         },
+         {
+          "value": 3.0,
+          "displayValue": "3",
+          "period": 3
+         },
+         {
+          "value": 0.0,
+          "displayValue": "0",
+          "period": 4
+         }
+        ],
+        "records": [
+         {
+          "name": "overall",
+          "abbreviation": "Any",
+          "type": "total",
+          "summary": "7-4"
+         },
+         {
+          "name": "Home",
+          "type": "home",
+          "summary": "3-3"
+         },
+         {
+          "name": "Road",
+          "type": "road",
+          "summary": "4-1"
+         }
+        ]
+       },
+       {
+        "id": "12",
+        "type": "team",
+        "order": 1,
+        "homeAway": "away",
+        "team": {
+         "id": "12",
+         "location": "Kansas City",
+         "name": "Chiefs",
+         "abbreviation": "KC",
+         "displayName": "Kansas City Chiefs",
+         "shortDisplayName": "Chiefs",
+         "color": "e31837",
+         "alternateColor": "ffb612"
+        },
+        "score": "9",
+        "linescores": [
+         {
+          "value": 0.0,
+          "displayValue": "0",
+          "period": 1
+         },
+         {
+          "value": 9.0,
+          "displayValue": "9",
+          "period": 2
+         },
+         {
+          "value": 0.0,
+          "displayValue": "0",
+          "period": 3
+         },
+         {
+          "value": 0.0,
+          "displayValue": "0",
+          "period": 4
+         }
+        ],
+        "records": [
+         {
+          "name": "overall",
+          "abbreviation": "Any",
+          "type": "total",
+          "summary": "8-3"
+         },
+         {
+          "name": "Home",
+          "type": "home",
+          "summary": "5-0"
+         },
+         {
+          "name": "Road",
+          "type": "road",
+          "summary": "3-3"
+         }
+        ]
+       }
+      ],
+      "situation": {
+       "lastPlay": {
+        "id": "4018730963239",
+        "type": {
+         "id": "2",
+         "text": "End Period",
+         "abbreviation": "EP"
+        },
+        "text": "END QUARTER 3",
+        "scoreValue": 0,
+        "team": {
+         "id": "12"
+        },
+        "statYardage": 0,
+        "drive": {
+         "description": "1 play, 38 yards, 0:19",
+         "start": {
+          "yardLine": 80,
+          "text": "KC 20"
+         },
+         "timeElapsed": {
+          "displayValue": "0:19"
+         }
+        },
+        "start": {
+         "yardLine": 42,
+         "team": {
+          "id": "12"
+         }
+        },
+        "end": {
+         "yardLine": 42,
+         "team": {
+          "id": "12"
+         }
+        }
+       },
+       "down": 1,
+       "yardLine": 42,
+       "distance": 10,
+       "downDistanceText": "1st & 10 at LAR 42",
+       "shortDownDistanceText": "1st & 10",
+       "possessionText": "LAR 42",
+       "isRedZone": false,
+       "homeTimeouts": 3,
+       "awayTimeouts": 3,
+       "possession": "12"
+      },
+      "status": {
+       "clock": 900.0,
+       "displayClock": "15:00",
+       "period": 4,
+       "type": {
+        "id": "2",
+        "name": "STATUS_IN_PROGRESS",
+        "state": "in",
+        "completed": false,
+        "description": "In Progress",
+        "detail": "15:00 - 4th Quarter",
+        "shortDetail": "15:00 - 4th"
+       },
+       "isTBDFlex": false
+      },
+      "broadcasts": [
+       {
+        "market": "national",
+        "names": [
+         "Prime Video"
+        ]
+       }
+      ],
+      "startDate": "2026-12-04T01:15Z",
+      "broadcast": "Prime Video"
+     }
+    ],
+    "status": {
+     "clock": 900.0,
+     "displayClock": "15:00",
+     "period": 4,
+     "type": {
+      "id": "2",
+      "name": "STATUS_IN_PROGRESS",
+      "state": "in",
+      "completed": false,
+      "description": "In Progress",
+      "detail": "15:00 - 4th Quarter",
+      "shortDetail": "15:00 - 4th"
+     }
+    }
+   },
+   {
+    "id": "401873106",
+    "date": "2026-12-06T21:25Z",
+    "name": "Carolina Panthers at Minnesota Vikings",
+    "shortName": "CAR @ MIN",
+    "season": {
+     "year": 2026,
+     "type": 2,
+     "slug": "regular-season"
+    },
+    "week": {
+     "number": 13
+    },
+    "competitions": [
+     {
+      "id": "401873106",
+      "date": "2026-12-06T21:25Z",
+      "type": {
+       "id": "1",
+       "abbreviation": "STD"
+      },
+      "timeValid": true,
+      "neutralSite": false,
+      "conferenceCompetition": false,
+      "playByPlayAvailable": false,
+      "recent": false,
+      "competitors": [
+       {
+        "id": "16",
+        "type": "team",
+        "order": 0,
+        "homeAway": "home",
+        "team": {
+         "id": "16",
+         "location": "Minnesota",
+         "name": "Vikings",
+         "abbreviation": "MIN",
+         "displayName": "Minnesota Vikings",
+         "shortDisplayName": "Vikings",
+         "color": "4f2683",
+         "alternateColor": "ffc62f"
+        },
+        "score": "0",
+        "records": [
+         {
+          "name": "overall",
+          "abbreviation": "Any",
+          "type": "total",
+          "summary": "8-3"
+         },
+         {
+          "name": "Home",
+          "type": "home",
+          "summary": "4-1"
+         },
+         {
+          "name": "Road",
+          "type": "road",
+          "summary": "4-2"
+         }
+        ]
+       },
+       {
+        "id": "29",
+        "type": "team",
+        "order": 1,
+        "homeAway": "away",
+        "team": {
+         "id": "29",
+         "location": "Carolina",
+         "name": "Panthers",
+         "abbreviation": "CAR",
+         "displayName": "Carolina Panthers",
+         "shortDisplayName": "Panthers",
+         "color": "0085ca",
+         "alternateColor": "000000"
+        },
+        "score": "0",
+        "records": [
+         {
+          "name": "overall",
+          "abbreviation": "Any",
+          "type": "total",
+          "summary": "6-5"
+         },
+         {
+          "name": "Home",
+          "type": "home",
+          "summary": "2-3"
+         },
+         {
+          "name": "Road",
+          "type": "road",
+          "summary": "4-2"
+         }
+        ]
+       }
+      ],
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, December 6th at 4:25 PM EST",
+        "shortDetail": "12/6 - 4:25 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "broadcasts": [
+       {
+        "market": "national",
+        "names": [
+         "CBS"
+        ]
+       }
+      ],
+      "startDate": "2026-12-06T21:25Z",
+      "broadcast": "CBS"
+     }
+    ],
+    "status": {
+     "clock": 0.0,
+     "displayClock": "0:00",
+     "period": 0,
+     "type": {
+      "id": "1",
+      "name": "STATUS_SCHEDULED",
+      "state": "pre",
+      "completed": false,
+      "description": "Scheduled",
+      "detail": "Sun, December 6th at 4:25 PM EST",
+      "shortDetail": "12/6 - 4:25 PM EST"
+     }
+    }
+   },
+   {
+    "id": "401873105",
+    "date": "2026-12-06T21:25Z",
+    "name": "Buffalo Bills at New England Patriots",
+    "shortName": "BUF @ NE",
+    "season": {
+     "year": 2026,
+     "type": 2,
+     "slug": "regular-season"
+    },
+    "week": {
+     "number": 13
+    },
+    "competitions": [
+     {
+      "id": "401873105",
+      "date": "2026-12-06T21:25Z",
+      "type": {
+       "id": "1",
+       "abbreviation": "STD"
+      },
+      "timeValid": true,
+      "neutralSite": false,
+      "conferenceCompetition": false,
+      "playByPlayAvailable": false,
+      "recent": false,
+      "competitors": [
+       {
+        "id": "17",
+        "type": "team",
+        "order": 0,
+        "homeAway": "home",
+        "team": {
+         "id": "17",
+         "location": "New England",
+         "name": "Patriots",
+         "abbreviation": "NE",
+         "displayName": "New England Patriots",
+         "shortDisplayName": "Patriots",
+         "color": "002a5c",
+         "alternateColor": "c60c30"
+        },
+        "score": "0",
+        "records": [
+         {
+          "name": "overall",
+          "abbreviation": "Any",
+          "type": "total",
+          "summary": "6-5"
+         },
+         {
+          "name": "Home",
+          "type": "home",
+          "summary": "3-1"
+         },
+         {
+          "name": "Road",
+          "type": "road",
+          "summary": "3-4"
+         }
+        ]
+       },
+       {
+        "id": "2",
+        "type": "team",
+        "order": 1,
+        "homeAway": "away",
+        "team": {
+         "id": "2",
+         "location": "Buffalo",
+         "name": "Bills",
+         "abbreviation": "BUF",
+         "displayName": "Buffalo Bills",
+         "shortDisplayName": "Bills",
+         "color": "00338d",
+         "alternateColor": "d50a0a"
+        },
+        "score": "0",
+        "records": [
+         {
+          "name": "overall",
+          "abbreviation": "Any",
+          "type": "total",
+          "summary": "10-1"
+         },
+         {
+          "name": "Home",
+          "type": "home",
+          "summary": "5-1"
+         },
+         {
+          "name": "Road",
+          "type": "road",
+          "summary": "5-0"
+         }
+        ]
+       }
+      ],
+      "status": {
+       "clock": 0.0,
+       "displayClock": "0:00",
+       "period": 0,
+       "type": {
+        "id": "1",
+        "name": "STATUS_SCHEDULED",
+        "state": "pre",
+        "completed": false,
+        "description": "Scheduled",
+        "detail": "Sun, December 6th at 4:25 PM EST",
+        "shortDetail": "12/6 - 4:25 PM EST"
+       },
+       "isTBDFlex": false
+      },
+      "broadcasts": [
+       {
+        "market": "national",
+        "names": [
+         "CBS"
+        ]
+       }
+      ],
+      "startDate": "2026-12-06T21:25Z",
+      "broadcast": "CBS"
+     }
+    ],
+    "status": {
+     "clock": 0.0,
+     "displayClock": "0:00",
+     "period": 0,
+     "type": {
+      "id": "1",
+      "name": "STATUS_SCHEDULED",
+      "state": "pre",
+      "completed": false,
+      "description": "Scheduled",
+      "detail": "Sun, December 6th at 4:25 PM EST",
+      "shortDetail": "12/6 - 4:25 PM EST"
+     }
+    }
+   }
+  ]
+ },
+ "team": {
+  "team": {
+   "abbreviation": "BUF",
+   "alternateColor": "d50a0a",
+   "color": "00338d",
+   "displayName": "Buffalo Bills",
+   "id": "2",
+   "location": "Buffalo",
+   "name": "Bills",
+   "nextEvent": [
+    {
+     "competitions": [
+      {
+       "broadcasts": [
+        {
+         "lang": "en",
+         "market": {
+          "id": "1",
+          "type": "National"
+         },
+         "media": {
+          "shortName": "CBS"
+         },
+         "partnered": false,
+         "region": "us",
+         "type": {
+          "id": "1",
+          "shortName": "TV"
+         }
+        }
+       ],
+       "competitors": [
+        {
+         "homeAway": "home",
+         "id": "17",
+         "order": 0,
+         "team": {
+          "abbreviation": "NE",
+          "displayName": "New England Patriots",
+          "id": "17",
+          "location": "New England",
+          "shortDisplayName": "Patriots"
+         },
+         "type": "team"
+        },
+        {
+         "homeAway": "away",
+         "id": "2",
+         "order": 1,
+         "team": {
+          "abbreviation": "BUF",
+          "displayName": "Buffalo Bills",
+          "id": "2",
+          "location": "Buffalo",
+          "shortDisplayName": "Bills"
+         },
+         "type": "team"
+        }
+       ],
+       "date": "2026-12-06T21:25Z",
+       "id": "401873105",
+       "neutralSite": false,
+       "status": {
+        "clock": 0.0,
+        "displayClock": "0:00",
+        "isTBDFlex": false,
+        "period": 0,
+        "type": {
+         "completed": false,
+         "description": "Scheduled",
+         "detail": "Sun, December 6th at 4:25 PM EST",
+         "id": "1",
+         "name": "STATUS_SCHEDULED",
+         "shortDetail": "12/6 - 4:25 PM EST",
+         "state": "pre"
+        }
+       },
+       "timeValid": true,
+       "type": {
+        "abbreviation": "STD",
+        "id": "1",
+        "slug": "standard",
+        "text": "Standard",
+        "type": "standard"
+       }
+      }
+     ],
+     "date": "2026-12-06T21:25Z",
+     "id": "401873105",
+     "name": "Buffalo Bills at New England Patriots",
+     "season": {
+      "displayName": "2026",
+      "year": 2026
+     },
+     "seasonType": {
+      "abbreviation": "reg",
+      "id": "2",
+      "name": "Regular Season",
+      "type": 2
+     },
+     "shortName": "BUF @ NE",
+     "timeValid": true,
+     "week": {
+      "number": 13,
+      "text": "Week 13"
+     }
+    }
+   ],
+   "record": {
+    "items": [
+     {
+      "summary": "10-1",
+      "type": "total"
+     },
+     {
+      "description": "Home Record",
+      "summary": "5-1",
+      "type": "home"
+     },
+     {
+      "description": "Away Record",
+      "summary": "5-0",
+      "type": "road"
+     }
+    ]
+   },
+   "shortDisplayName": "Bills",
+   "slug": "buffalo-bills"
+  }
+ },
+ "summary": null,
+ "expected": {
+  "state": "pre",
+  "q": "",
+  "clock": "",
+  "poss": null,
+  "event": null,
+  "next": {
+   "day": "SUN 12/6",
+   "time": "4:25 PM",
+   "opp": "AT PATRIOTS",
+   "tv": "CBS",
+   "kickoff": 1796592300
+  },
+  "poll": 900,
+  "home": false,
+  "buf": {
+   "score": 0,
+   "to": 3,
+   "rec": "10-1"
+  },
+  "opp": {
+   "abbr": "NE",
+   "name": "PATRIOTS",
+   "bg": "C60C30",
+   "fg": "FFFFFF",
+   "score": 0
+  }
+ }
+}

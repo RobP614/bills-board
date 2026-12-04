@@ -1,0 +1,31 @@
+# Bills Board relay
+
+Cloudflare Worker that turns ESPN's huge scoreboard JSON into a ~300 B `/bills` document for the LED
+board, and serves the firmware OTA manifest. Contract and rules: `../docs/SPEC.md` (§2–§4, §6);
+real ESPN field shapes: `test/fixtures/FIELD_NOTES.md`.
+
+## Commands
+```sh
+npm install
+npm test            # vitest, runs inside workerd (@cloudflare/vitest-pool-workers)
+npm run typecheck   # tsc --noEmit
+npm run dev         # wrangler dev -> http://localhost:8787/bills
+npm run deploy      # wrangler deploy (needs `npx wrangler login` once)
+```
+
+## Endpoints
+| Path | What |
+|---|---|
+| `GET /bills` | Current state per SPEC §4. Cached 5 s (Cache API); on ESPN failure returns the last good body with `"stale": true`, or a minimal `state:"none"` body. Always HTTP 200. |
+| `GET /bills?mock=<name>` | Dev only: a bundled fixture run through the real mapping. `?mock=list` lists names. Unknown name -> 404 JSON. |
+| `GET /firmware/beta.json`, `/firmware/stable.json` | `{version, url, sha256}` built from the `FW_*` vars in `wrangler.toml`. |
+| `GET /` | Pointer to the above. |
+
+Mock names = files in `test/fixtures/cases/` (`bills-td`, `redzone`, `halftime`, `final-win`, ...).
+Set `ALLOW_MOCK = "false"` in `wrangler.toml` `[vars]` to disable the mock endpoint (it 404s).
+
+## Layout
+- `src/map.ts` pure `buildBills(inputs, nowMs)` (no I/O, never throws); `src/colors.ts` opponent colors.
+- `src/espn.ts` ESPN fetches (5 s timeout, `cf.cacheTtl`); `src/index.ts` routing + caching.
+- `src/mocks.ts` bundles `test/fixtures/cases/*.json`; `*-raw.json` are untouched real ESPN captures.
+- Event window: `EVENT_WINDOW_S` (240 s) in `src/map.ts`.
