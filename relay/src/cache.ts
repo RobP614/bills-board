@@ -7,8 +7,8 @@ export const FRESH_TTL_S = 5;
 export const LAST_GOOD_TTL_S = 7 * 24 * 3600;
 
 /**
- * In-isolate copies. The Cache API is a no-op on *.workers.dev (it only works on a custom
- * domain/route), so these are the first layer there; Cache API is the durable layer on a route.
+ * In-isolate copies: a first layer in front of the Cache API (verified working on workers.dev,
+ * 2026-12-03), and a backup last-good copy if a Cache API read fails.
  */
 export const mem: { fresh: { body: string; expiresMs: number } | null; lastGood: string | null } = { fresh: null, lastGood: null };
 /** Test hook: expire the in-memory fresh copy (as if 5 s passed). */
