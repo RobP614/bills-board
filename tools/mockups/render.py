@@ -149,6 +149,38 @@ def live_down():
     return live(line="dd", dd="2ND AND 7")
 
 
+# Stoppage labels (SPEC section 5, relay `brk`): while ESPN's latest play is a stoppage the status line alternates the
+# clock line with a label instead of the down line.
+# Labels: "TV BREAK" white on DGRY; "TIMEOUT" white on the calling team's header color at 35% (BUF blue / opponent);
+# "2 MIN WARN" and "END 1ST" / "END 3RD" / "END 4TH" yellow, no bar (the end of the 2nd is the halftime screen).
+
+
+def live_break(label, bar=None, text=WHT, poss="BUF", to_b=2, to_o=3, opp_abbr="NE"):
+    """Label half of the live alternation: header + scores, bottom line (y23-31) = optional bar + B8 label."""
+    cv = Canvas()
+    header(cv, opp_abbr, to_b, to_o)
+    scores(cv, 21, 17, poss)
+    if bar:
+        cv.rect(0, 23, 63, 31, bar)
+    ctext(cv, label, 24, text, B8)
+    return cv
+
+
+# (mockup name, label frame, kwargs of the clock frame it alternates with)
+BREAKS = [
+    ("tv", live_break("TV BREAK", bar=DGRY), dict(clock="9:31")),
+    ("to_buf", live_break("TIMEOUT", bar=dim(BLUE, HEADER_DIM), to_b=1), dict(clock="4:12", to_b=1)),
+    ("to_opp", live_break("TIMEOUT", bar=dim(OPP, HEADER_DIM), to_o=2), dict(clock="4:12", to_o=2)),
+    ("2min", live_break("2 MIN WARN", text=YEL), dict(q="2ND", clock="2:00")),
+    ("endq", live_break("END 1ST", text=YEL, poss=None), dict(q="1ST", clock="0:00", poss=None)),
+]
+BREAK_CLOCK_MS, BREAK_LABEL_MS = 4000, 3000   # live_brk_*_cycle.gif: clock line 4 s, label 3 s
+
+
+def live_break_cycle(frame, clock_kwargs):
+    return [(live(line="clock", **clock_kwargs), BREAK_CLOCK_MS), (frame, BREAK_LABEL_MS)]
+
+
 def redzone_frame(show_label):
     cv = live(line="dd", dd="1ST AND 10", redzone=True)
     if show_label:
@@ -354,15 +386,16 @@ def touchdown(score_to=(28, 17)):
     return frames
 
 
+def posts(cv, up=YEL):
+    """2-px goalposts shared by field_goal and extra_point."""
+    cv.rect(31, 21, 32, 31, YEL)        # stanchion
+    cv.rect(20, 20, 43, 21, YEL)        # crossbar
+    cv.rect(20, 3, 21, 19, up)          # uprights
+    cv.rect(42, 3, 43, 19, up)
+
+
 def field_goal():
     frames = []
-
-    def posts(cv, up=YEL):
-        cv.rect(31, 21, 32, 31, YEL)        # stanchion
-        cv.rect(20, 20, 43, 21, YEL)        # crossbar
-        cv.rect(20, 3, 21, 19, up)          # uprights
-        cv.rect(42, 3, 43, 19, up)
-
     # ball flies up the middle; tops chosen so it never cuts the 2-row crossbar into 1-px slivers
     path = [(28, 4), (24, 4), (20, 4), (16, 4), (12, 2), (8, 2), (4, 2), (1, 2)]
     for by, bh in path:
@@ -384,6 +417,44 @@ def field_goal():
         ctext(cv, "+3", 4, BLUE if i % 2 else RED, B12, 2)
         confetti(cv, 8, 120 + i)
         frames.append((cv, 140))
+    return frames
+
+
+def extra_point():
+    """Good Bills extra point (+1), ~1.4 s: shorter and calmer than field_goal (no confetti, no GOOD! screen)
+    because it follows the touchdown celebration. Ends on the live screen (drawn live by the firmware)."""
+    frames = []
+    for by, bh in [(24, 4), (16, 4), (8, 2), (2, 2)]:   # quicker flight than the FG (4 steps, not 8)
+        cv = Canvas()
+        posts(cv)
+        cv.rect(31, by, 32, by + bh - 1, BRN)
+        frames.append((cv, 90))
+    for i in range(4):                                  # uprights flash
+        cv = Canvas()
+        posts(cv, WHT if i % 2 == 0 else YEL)
+        frames.append((cv, 90))
+    for i in range(4):                                  # +1
+        cv = Canvas()
+        ctext(cv, "+1", 4, BLUE if i % 2 else RED, B12, 2)
+        frames.append((cv, 160))
+    frames.append((live(28, 17, q=3, clock="8:42", poss="NE"), 1500))
+    return frames
+
+
+def two_point():
+    """Good Bills two-point conversion (+2), ~1.5 s: "2 PT" / "GOOD" flashing red/blue like TOUCH/DOWN!, then +2."""
+    frames = []
+    for i in range(6):
+        cv = Canvas()
+        a, b = (RED, BLUE) if i % 2 == 0 else (BLUE, RED)
+        ctext(cv, "2 PT", 1, a, F5, 2)
+        ctext(cv, "GOOD", 17, b, F5, 2)
+        frames.append((cv, 140))
+    for i in range(4):                                  # +2
+        cv = Canvas()
+        ctext(cv, "+2", 4, BLUE if i % 2 else RED, B12, 2)
+        frames.append((cv, 160))
+    frames.append((live(29, 17, q=3, clock="8:42", poss="NE"), 1500))
     return frames
 
 
@@ -526,7 +597,7 @@ if __name__ == "__main__":
         ("no_wifi", no_wifi()),
         ("safe_mode", safe_mode()),
         ("updating_50", updating(50)),
-    ]
+    ] + [(f"live_brk_{n}", fr) for n, fr, _ in BREAKS]
     for n, cv in stills:
         save_still(n, cv)
     anims = [
@@ -538,7 +609,9 @@ if __name__ == "__main__":
         ("takeaway_generic", takeaway("TAKEAWAY")),
         ("safety", safety()),
         ("bills_win", bills_win()),
-    ]
+        ("extra_point", extra_point()),
+        ("two_point", two_point()),
+    ] + [(f"live_brk_{n}_cycle", live_break_cycle(fr, ck)) for n, fr, ck in BREAKS]
     for n, fr in anims:
         save_anim(n, fr)
     keys = {"redzone": [0, 1],
@@ -547,6 +620,8 @@ if __name__ == "__main__":
             "takeaway": [0, 1, 8, 12],
             "takeaway_generic": [12],
             "safety": [0, 4, 10, 14],
-            "bills_win": [0, 5, 9, 14, 20, 24]}
+            "bills_win": [0, 5, 9, 14, 20, 24],
+            "extra_point": [1, 3, 4, 8, 12],
+            "two_point": [0, 1, 6, 10]}
     make_sheet(stills, anims, keys)
     print("done")
