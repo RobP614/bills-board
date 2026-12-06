@@ -1,5 +1,5 @@
 {
- "description": "Same TD but 10 minutes old -> no event.",
+ "description": "Same TD (try logged) but 11 minutes old -> no event (past the 240 s TD and the 600 s PAT window).",
  "now": "2026-12-06T23:10:00Z",
  "scoreboard": {
   "week": {
@@ -473,7 +473,7 @@
        },
        "scoringPlay": true,
        "priority": false,
-       "wallclock": "2026-12-06T23:00:00Z",
+       "wallclock": "2026-12-06T22:59:00Z",
        "isPenalty": false,
        "statYardage": 0,
        "start": {

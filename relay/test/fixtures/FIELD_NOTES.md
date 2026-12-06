@@ -12,6 +12,7 @@ Real captures in this folder (`*-raw.json`, unmodified):
 | `espn-summary-ne-buf-401872971-raw.json` | Past BUF loss vs NE. |
 | `espn-scoreboard-20261004-loss-raw.json` | Scoreboard in `post` state, NE 29 @ BUF 26. |
 | `espn-scoreboard-20261126-win-raw.json` | Scoreboard in `post` state, KC 10 @ BUF 13. |
+| `espn-live-401873105-<hhmmss>-scoreboard.json` / `-summary.json` | **Live** BUF @ NE, 2026-12-06 (local time in the name, EST): 183104 Bills TD just on the scoreboard, 183137 Official Timeout (summary has the TD, no try yet), 183445 try appended + Kickoff, 184604 End Period (scoreboard only). Trimmed: scoreboard = the BUF event only; summary = `header`, `drives`, `scoringPlays`. |
 
 ## Differences from SPEC §3 (mapping changes, contract unchanged)
 
@@ -33,7 +34,14 @@ Real captures in this folder (`*-raw.json`, unmodified):
    team with the ball after, **`wallclock`** ISO time). `situation` is NOT in the summary.
 8. **Play ids** = game id + sequence (`"401872660449"`, `"4018726601885"`); lengths vary, so order by
    `sequenceNumber` (or the numeric suffix after the game id), never by string compare.
-9. **PAT is inside the TD play text** ("…TOUCHDOWN. T.Bass extra point is GOOD…"), not a separate play.
+9. **PAT is inside the TD play**, never a separate play. Live, ESPN first logs "…TOUCHDOWN." and about 3-4 min later
+   (after the Official Timeout) rewrites the same play id's text to "…TOUCHDOWN. T.Bass extra point is GOOD, Center-…"
+   (TD wallclock 23:30:22Z, try first seen 23:34:45Z). The play's `pointAfterAttempt` goes from
+   `{id 0, "Not Available", value 0}` to `{id 61, "Extra Point Good", value 1}`; two-point tries are
+   `{id 15, "Two Point Pass", value 2}` (good) / `value 0` (failed, text "…ATTEMPT FAILS."), good text
+   "TWO-POINT CONVERSION ATTEMPT. D.Maye pass to R.Stevenson is complete. ATTEMPT SUCCEEDS.". `scoringPlays[].text`
+   uses another format ("Dalton Kincaid 7 Yd pass from Josh Allen (Tyler Bass Kick)"). The play's `wallclock` stays the
+   TD's; `modified` (minute precision) moves to the try.
 10. **Real play type texts seen:** `Passing Touchdown`, `Rushing Touchdown`, `Field Goal Good`,
     `Field Goal Missed`, `Blocked Field Goal`, `Pass Interception Return`,
     `Fumble Recovery (Opponent)`, `Sack Opp Fumble Recovery`, `Fumble Recovery (Own)`, `Kickoff`,
@@ -50,3 +58,13 @@ Real captures in this folder (`*-raw.json`, unmodified):
     so they are still "BUF in the red zone" right after a Bills TD / FG. An `Official Timeout` play (start/end team =
     the scoring team) follows nearly every score before the kickoff. Turnover on downs has no play type: it is a
     normal play (`Rush`, `Pass Incompletion`) whose `start.team.id` (offense) differs from `end.team.id`.
+16. **Timeout caller:** a `Timeout` play has `team: null` and `start/end.team.id` = the team **with the ball**, not the
+    caller ("Timeout #1 by NE at 09:05." carried BUF's id). The caller is only in the text, with ESPN's play-text
+    abbreviations (`BUF`, `NE`, but `HST` for HOU, `LA` for LAR). `Official Timeout` = TV timeout ("Official Timeout at 05:16.").
+17. **Summary lags the scoreboard** by about a play (~30 s): at 23:31:04Z `situation.lastPlay` was the TD while the
+    summary still ended with the play before; at 23:31:37Z lastPlay was the Official Timeout and the summary ended with
+    the TD. Compare by sequence (play id suffix) and take the newer.
+18. **End of quarter:** when `End Period` ("END QUARTER 3") is lastPlay the status already reads the next quarter at
+    15:00 (`period` 4). Summary plays carry `period.number`; the scoreboard lastPlay has no period (use the text).
+19. **Between possessions:** right after a TD the scoreboard had `possession` null (then BUF again), `isRedZone` true
+    and no `possessionText` / `shortDownDistanceText` until the kickoff was logged.

@@ -11,7 +11,7 @@ const HEX = /^[0-9A-F]{6}$/;
 
 /** Every contract key present with the right type; length limits from SPEC §4. */
 export function expectValidContract(r: BillsResponse): void {
-  const keys = Object.keys(r).filter((k) => k !== "stale").sort();
+  const keys = Object.keys(r).filter((k) => k !== "stale" && k !== "brk").sort();
   expect(keys).toEqual(
     ["buf", "clock", "dd", "event", "home", "next", "opp", "poll", "poss", "q", "redzone", "spot", "state", "ts", "v"].sort(),
   );
@@ -37,12 +37,19 @@ export function expectValidContract(r: BillsResponse): void {
   expect(typeof r.spot).toBe("string");
   expect(r.spot.length).toBeLessThanOrEqual(6);
   expect(typeof r.redzone).toBe("boolean");
+  // brk: optional, omitted when there is no stoppage; only while a game is in progress (not at halftime).
+  if ("brk" in r) {
+    expect(["tv", "to_buf", "to_opp", "2min", "end1", "end3", "end4"]).toContain(r.brk);
+    expect(r.state).toBe("in");
+    expect(r.q).not.toBe("HALF");
+  }
   if (r.event !== null) {
     expect(Object.keys(r.event).sort()).toEqual(r.event.type === "TAKEAWAY" ? ["id", "kind", "type"] : ["id", "type"]);
     if (r.event.type === "TAKEAWAY") expect(["INT", "FUMBLE"]).toContain(r.event.kind);
     expect(typeof r.event.id).toBe("string");
     expect(r.event.id.length).toBeGreaterThan(0);
-    expect(["TD", "FG", "SAFETY", "TAKEAWAY", "WIN"]).toContain(r.event.type);
+    expect(["TD", "XP", "2PT", "FG", "SAFETY", "TAKEAWAY", "WIN"]).toContain(r.event.type);
+    if (r.event.type === "XP" || r.event.type === "2PT") expect(r.event.id).toMatch(/^\d+-pat$/);
   }
   if (r.next !== null) {
     expect(Object.keys(r.next).sort()).toEqual(["day", "kickoff", "opp", "time", "tv"]);

@@ -27,5 +27,6 @@ Set `ALLOW_MOCK = "false"` in `wrangler.toml` `[vars]` to disable the mock endpo
 ## Layout
 - `src/map.ts` pure `buildBills(inputs, nowMs)` (no I/O, never throws); `src/colors.ts` opponent colors.
 - `src/espn.ts` ESPN fetches (5 s timeout, `cf.cacheTtl`); `src/index.ts` routing + caching.
-- `src/mocks.ts` bundles `test/fixtures/cases/*.json`; `*-raw.json` are untouched real ESPN captures.
-- Event window: `EVENT_WINDOW_S` (240 s) in `src/map.ts`.
+- `src/mocks.ts` bundles `test/fixtures/cases/*.json`; `*-raw.json` are untouched real ESPN captures;
+  `espn-live-401873105-*` are live snapshots trimmed to the BUF event (scoreboard) / header, drives, scoringPlays (summary).
+- Event windows: `EVENT_WINDOW_S` (240 s) and `PAT_WINDOW_S` (600 s, XP / 2PT) in `src/map.ts`.

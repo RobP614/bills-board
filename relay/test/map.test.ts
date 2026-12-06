@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EVENT_WINDOW_S, buildBills, emptyResponse, findNextGame } from "../src/map";
+import { EVENT_WINDOW_S, PAT_WINDOW_S, buildBills, emptyResponse, findNextGame } from "../src/map";
 import { caseByName, cases, expectValidContract } from "./helpers";
 import type { Case } from "./helpers";
 import type { Json } from "../src/types";
@@ -12,6 +12,13 @@ import espnSchedule from "./fixtures/espn-schedule-buf-raw.json";
 import summaryHou from "./fixtures/espn-summary-buf-hou-401872660-raw.json";
 import summaryNeBuf from "./fixtures/espn-summary-ne-buf-401872971-raw.json";
 import summaryLive from "./fixtures/espn-summary-live-401873096-raw.json";
+import sb183104 from "./fixtures/espn-live-401873105-183104-scoreboard.json";
+import sb183137 from "./fixtures/espn-live-401873105-183137-scoreboard.json";
+import sb183445 from "./fixtures/espn-live-401873105-183445-scoreboard.json";
+import sb184604 from "./fixtures/espn-live-401873105-184604-scoreboard.json";
+import sum183104 from "./fixtures/espn-live-401873105-183104-summary.json";
+import sum183137 from "./fixtures/espn-live-401873105-183137-summary.json";
+import sum183445 from "./fixtures/espn-live-401873105-183445-summary.json";
 
 const run = (c: Case, nowMs = Date.parse(c.now)) =>
   buildBills({ scoreboard: c.scoreboard, team: c.team, summary: c.summary }, nowMs);
@@ -25,7 +32,7 @@ describe("fixture cases", () => {
       [
         "pregame-gameday", "pregame-week", "live-bills-ball", "live-opp-ball", "redzone", "opp-redzone", "halftime", "bills-td",
         "bills-td-old", "bills-fg", "bills-safety", "takeaway-int", "takeaway-fumble", "opp-td", "opp-int", "overtime", "final-win",
-        "final-loss", "bye-week", "summary-missing",
+        "final-loss", "bye-week", "summary-missing", "bills-xp", "bills-2pt", "tv-break", "timeout-opp",
       ].sort(),
     );
   });
@@ -306,8 +313,10 @@ describe("real ESPN summaries (BUF @ HOU 401872660)", () => {
   };
   const plusS = (iso: string, s: number) => new Date(Date.parse(iso) + s * 1000).toISOString();
 
-  it("Bills passing TD (real play 4018726601885) 30 s after its wallclock", () => {
-    expect(at(summaryHou, "401872660", plusS("2026-09-13T18:22:12Z", 30)).event).toEqual({ id: "4018726601885", type: "TD" });
+  it("Bills passing TD (real play 4018726601885) 30 s after its wallclock: XP (this post-game capture already has the try)", () => {
+    // Finalized capture: the TD play text already ends "T.Bass extra point is GOOD". Live, ESPN appends it ~3 min
+    // after the TD (see the live 401873105 captures below), so the board sees TD first, then XP.
+    expect(at(summaryHou, "401872660", plusS("2026-09-13T18:22:12Z", 30)).event).toEqual({ id: "4018726601885-pat", type: "XP" });
   });
 
   it("Bills field goal (real play 401872660449)", () => {
@@ -329,8 +338,10 @@ describe("real ESPN summaries (BUF @ HOU 401872660)", () => {
   });
 
   it("opponent scores and own-fumble recoveries are not events", () => {
-    // HOU TD 4018726602081 at 18:29:35Z, Bills own fumble recovery 4018726603768 at 19:49:30Z
-    expect(at(summaryHou, "401872660", plusS("2026-09-13T18:29:35Z", 10)).event).toBeNull();
+    // HOU TD 4018726602081 at 18:29:35Z, Bills own fumble recovery 4018726603768 at 19:49:30Z.
+    // 10 s after the HOU TD the Bills XP of 18:22:12Z is still inside its 600 s window (already played: same id).
+    expect(at(summaryHou, "401872660", plusS("2026-09-13T18:29:35Z", 10)).event).toEqual({ id: "4018726601885-pat", type: "XP" });
+    expect(at(summaryHou, "401872660", plusS("2026-09-13T18:22:12Z", 601)).event).toBeNull();
     expect(at(summaryHou, "401872660", plusS("2026-09-13T19:49:30Z", 10)).event).toBeNull();
   });
 
@@ -454,5 +465,188 @@ describe("red zone ends with the drive (real plays as situation.lastPlay)", () =
     it("Official Timeout without a usable summary -> falls back to isRedZone (true)", () => {
       expect(withLastPlay(realPlay(summaryNeBuf, "401872971998"), null)).toBe(true);
     });
+  });
+});
+
+describe("live capture BUF @ NE 401873105 (2026-12-06): TD, TV timeout, extra point, end of quarter", () => {
+  // Real scoreboard (trimmed to the BUF event) + summary (header/drives/scoringPlays) snapshots, local time in the name.
+  // 23:31:04Z scoreboard lastPlay = the Bills TD (summary not caught up yet), 23:31:37Z lastPlay = Official Timeout
+  // (summary ends with the TD, no try yet), 23:34:45Z the TD play text has "extra point is GOOD" and lastPlay = Kickoff.
+  const TD = "4018731052718";
+  const TD_WALL = Date.parse("2026-12-06T23:30:22Z");
+  const live = (sb: Json, sum: Json | null, iso: string) =>
+    buildBills({ scoreboard: structuredClone(sb), summary: sum === null ? null : structuredClone(sum) }, Date.parse(iso));
+
+  it("23:31:04 TD just logged on the scoreboard: possession null, stale isRedZone -> no red zone, no label", () => {
+    const out = live(sb183104, sum183104, "2026-12-06T23:31:04Z");
+    expectValidContract(out);
+    expect(out.redzone).toBe(false);
+    expect(out).not.toHaveProperty("brk");
+  });
+
+  it("23:31:37 TD in the summary (no try yet) -> TD; Official Timeout on the scoreboard -> brk tv", () => {
+    const out = live(sb183137, sum183137, "2026-12-06T23:31:37Z");
+    expectValidContract(out);
+    expect(out.event).toEqual({ id: TD, type: "TD" });
+    expect(out.brk).toBe("tv"); // scoreboard lastPlay is newer than the summary's last play
+    expect(out.redzone).toBe(false); // look-back finds the TD
+  });
+
+  it("23:31:37 red-zone trap without a summary: possession BUF, isRedZone true, no possessionText -> off", () => {
+    const sit = (sb183137 as Json).events[0].competitions[0].situation;
+    expect([sit.possession, sit.isRedZone, sit.possessionText ?? null, sit.lastPlay.type.text]).toEqual(["2", true, null, "Official Timeout"]); // possessionText absent
+    const out = live(sb183137, null, "2026-12-06T23:31:37Z");
+    expect(out.poss).toBe("BUF");
+    expect(out.redzone).toBe(false);
+    expect(out.brk).toBe("tv");
+    // Same snapshot with a possessionText: no summary to look back in -> the plain isRedZone rule (true).
+    const sb = structuredClone(sb183137) as Json;
+    sb.events[0].competitions[0].situation.possessionText = "NE 7";
+    expect(live(sb, null, "2026-12-06T23:31:37Z").redzone).toBe(true);
+  });
+
+  it("23:34:45 try appended to the TD play -> XP with id <td>-pat; Kickoff logged -> label cleared", () => {
+    const out = live(sb183445, sum183445, "2026-12-06T23:34:45Z");
+    expectValidContract(out);
+    expect(out.event).toEqual({ id: `${TD}-pat`, type: "XP" });
+    expect(out).not.toHaveProperty("brk");
+  });
+
+  it(`XP is announced up to ${PAT_WINDOW_S}s after the TD wallclock (the try arrives ~263 s after it here)`, () => {
+    const at = (s: number) => live(sb183445, sum183445, new Date(TD_WALL + s * 1000).toISOString()).event;
+    expect(at(263)).toEqual({ id: `${TD}-pat`, type: "XP" });
+    expect(at(PAT_WINDOW_S)).toEqual({ id: `${TD}-pat`, type: "XP" });
+    expect(at(PAT_WINDOW_S + 1)).toBeNull();
+  });
+
+  it("End Period on the scoreboard (status already Q4 15:00) -> brk end3", () => {
+    const out = live(sb184604, null, "2026-12-06T23:46:04Z");
+    expect(out.q).toBe("Q4");
+    expect(out.clock).toBe("15:00");
+    expect(out.brk).toBe("end3");
+    expect(live(sb184604, sum183445, "2026-12-06T23:46:04Z").brk).toBe("end3"); // older summary: lastPlay wins
+  });
+});
+
+describe("stoppage label (brk) from the latest play", () => {
+  const plays = (summary: Json): Json[] =>
+    [...summary.drives.previous, ...(summary.drives.current ? [summary.drives.current] : [])].flatMap((d: Json) => d.plays);
+  /** Summary cut after play `id` (as it was live), scoreboard without lastPlay, so the summary's last play decides. */
+  const brkAfter = (full: Json, id: string, mutate?: (p: Json) => void): string | undefined => {
+    const s = structuredClone(full) as Json;
+    const lastSeq = Number(plays(s).find((p: Json) => p.id === id).sequenceNumber);
+    for (const d of s.drives.previous) d.plays = d.plays.filter((p: Json) => Number(p.sequenceNumber) <= lastSeq);
+    s.drives.previous = s.drives.previous.filter((d: Json) => d.plays.length);
+    delete s.drives.current;
+    if (mutate) mutate(plays(s).find((p: Json) => p.id === id));
+    const sb = structuredClone(sb183445) as Json;
+    delete sb.events[0].competitions[0].situation.lastPlay;
+    return buildBills({ scoreboard: sb, summary: s }, Date.parse("2026-12-06T23:34:45Z")).brk;
+  };
+
+  const cases: Array<[string, string, string | undefined]> = [
+    ["Official Timeout (4018731052752)", "4018731052752", "tv"],
+    ["Timeout #1 by NE, team ids = BUF (the team with the ball) (4018731051388)", "4018731051388", "to_opp"],
+    ["Timeout #2 by NE (4018731051572)", "4018731051572", "to_opp"],
+    ["Timeout #1 by BUF (4018731052021)", "4018731052021", "to_buf"],
+    ["Two-minute warning (4018731051889)", "4018731051889", "2min"],
+    ["End Period, END QUARTER 1 (4018731051014)", "4018731051014", "end1"],
+    ["End of Half: halftime screen, no label (4018731052167)", "4018731052167", undefined],
+    ["the play after the Official Timeout (Kickoff 4018731052759): cleared", "4018731052759", undefined],
+    ["a normal play (TD 4018731052718)", "4018731052718", undefined],
+  ];
+  for (const [name, id, want] of cases) it(name, () => expect(brkAfter(sum183445, id)).toBe(want));
+
+  it("caller abbreviations that differ from ESPN's team abbreviation ('by HST') are the opponent", () => {
+    expect(brkAfter(sum183445, "4018731051388", (p) => (p.text = "Timeout #1 by HST at 01:48."))).toBe("to_opp");
+  });
+
+  it("a timeout without a readable caller gets no label", () => {
+    expect(brkAfter(sum183445, "4018731051388", (p) => (p.text = "Timeout at 09:05."))).toBeUndefined();
+  });
+
+  it("END QUARTER 4 -> end4; an overtime period end -> no label", () => {
+    expect(brkAfter(sum183445, "4018731051014", (p) => (p.period.number = 4))).toBe("end4");
+    expect(brkAfter(sum183445, "4018731051014", (p) => (p.period.number = 5))).toBeUndefined();
+  });
+
+  it("scoreboard lastPlay only (no summary): type text + text, END QUARTER n from the text", () => {
+    const withLp = (lp: Json) => {
+      const c = caseByName("live-bills-ball");
+      c.scoreboard.events[0].competitions[0].situation.lastPlay = { id: "401873105450", ...lp };
+      return run(c).brk;
+    };
+    expect(withLp({ type: { text: "Official Timeout" }, text: "Official Timeout at 04:12." })).toBe("tv");
+    expect(withLp({ type: { text: "Timeout" }, text: "Timeout #3 by BUF at 00:39." })).toBe("to_buf");
+    expect(withLp({ type: { text: "Two-minute warning" }, text: "Two-Minute Warning" })).toBe("2min");
+    expect(withLp({ type: { text: "End Period" }, text: "END QUARTER 3" })).toBe("end3");
+    expect(withLp({ type: { text: "End Period" }, text: "END QUARTER 2" })).toBeUndefined();
+    expect(withLp({ type: { text: "Rush" }, text: "J.Cook up the middle." })).toBeUndefined();
+    expect(withLp({ type: null, text: 7 })).toBeUndefined();
+  });
+
+  it("never at halftime or outside a live game", () => {
+    const h = caseByName("halftime");
+    h.scoreboard.events[0].competitions[0].situation = {
+      lastPlay: { id: "4018731052752", type: { text: "Official Timeout" }, text: "Official Timeout at 00:30." },
+    };
+    expect(run(h)).not.toHaveProperty("brk");
+    for (const n of ["final-win", "pregame-gameday", "bye-week"]) expect(run(caseByName(n))).not.toHaveProperty("brk");
+  });
+});
+
+describe("extra point / two-point events", () => {
+  it("bills-td (try not logged yet) -> TD; bills-xp -> XP; bills-2pt -> 2PT; old -> none", () => {
+    expect(run(caseByName("bills-td")).event).toEqual({ id: "401873105640", type: "TD" });
+    expect(run(caseByName("bills-xp")).event).toEqual({ id: "401873105640-pat", type: "XP" });
+    expect(run(caseByName("bills-2pt")).event).toEqual({ id: "401873105640-pat", type: "2PT" });
+    expect(run(caseByName("bills-td-old")).event).toBeNull();
+  });
+
+  it("a failed two-point try stays a TD (real play 4018729714030, 'ATTEMPT FAILS')", () => {
+    const c = caseByName("live-bills-ball");
+    c.scoreboard.events[0].id = "401872971";
+    const out = buildBills({ scoreboard: c.scoreboard, summary: summaryNeBuf }, Date.parse("2026-10-04T19:51:00Z"));
+    expect(out.event).toEqual({ id: "4018729714030", type: "TD" });
+  });
+
+  it("real two-point success wording (NE play 4018729714276, credited to BUF here) -> 2PT; for NE -> no event", () => {
+    const c = caseByName("live-bills-ball");
+    c.scoreboard.events[0].id = "401872971";
+    const now = Date.parse("2026-10-04T20:02:00Z");
+    expect(buildBills({ scoreboard: c.scoreboard, summary: summaryNeBuf }, now).event).toBeNull();
+    const s = structuredClone(summaryNeBuf) as Json;
+    s.scoringPlays.find((sp: Json) => sp.id === "4018729714276").team.id = "2";
+    expect(buildBills({ scoreboard: c.scoreboard, summary: s }, now).event).toEqual({ id: "4018729714276-pat", type: "2PT" });
+  });
+
+  it("pointAfterAttempt is the fallback when the text has no try; 'Not Available' / value 0 is no try", () => {
+    const withPat = (pat: Json) => {
+      const c = caseByName("bills-td");
+      for (const d of c.summary.drives.previous)
+        for (const p of d.plays) if (p.id === "401873105640") p.pointAfterAttempt = pat;
+      return run(c).event;
+    };
+    expect(withPat({ id: 61, text: "Extra Point Good", value: 1 })).toEqual({ id: "401873105640-pat", type: "XP" });
+    expect(withPat({ id: 15, text: "Two Point Pass", value: 2 })).toEqual({ id: "401873105640-pat", type: "2PT" });
+    expect(withPat({ id: 15, text: "Two Point Pass", value: 0 })).toEqual({ id: "401873105640", type: "TD" });
+    expect(withPat({ id: 0, text: "Not Available", value: 0 })).toEqual({ id: "401873105640", type: "TD" });
+    expect(withPat("junk")).toEqual({ id: "401873105640", type: "TD" });
+  });
+
+  it("missed / blocked extra point stays a TD", () => {
+    for (const tail of ["T.Bass extra point is No Good, Wide Right.", "T.Bass extra point is BLOCKED."]) {
+      const c = caseByName("bills-td");
+      for (const d of c.summary.drives.previous)
+        for (const p of d.plays) if (p.id === "401873105640") p.text += ` ${tail}`;
+      expect(run(c).event).toEqual({ id: "401873105640", type: "TD" });
+    }
+  });
+
+  it("lastPlay fallback (no summary): a Bills TD whose text has the try -> XP <id>-pat", () => {
+    const c = caseByName("summary-missing");
+    const lp = c.scoreboard.events[0].competitions[0].situation.lastPlay;
+    lp.text += " T.Bass extra point is GOOD, Center-R.Ferguson, Holder-T.Doman.";
+    expect(run(c).event).toEqual({ id: "4018731051234-pat", type: "XP" });
   });
 });

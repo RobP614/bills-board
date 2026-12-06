@@ -238,7 +238,7 @@ describe("GET /bills?mock=", () => {
   it("?mock=list returns the names", async () => {
     const body = (await (await get("/bills?mock=list")).json()) as { mocks: string[] };
     expect(body.mocks).toContain("bills-td");
-    expect(body.mocks).toHaveLength(20);
+    expect(body.mocks).toHaveLength(24);
   });
 
   it("unknown mock -> 404 JSON listing available names", async () => {

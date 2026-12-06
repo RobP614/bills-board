@@ -1,5 +1,5 @@
 {
- "description": "Bills TD 60 s ago; latest play in summary is the kickoff after it -> event TD.",
+ "description": "Bills TD 60 s ago, try not logged yet (ESPN appends it ~3 min later); latest play in summary is the kickoff after it -> event TD.",
  "now": "2026-12-06T23:10:00Z",
  "scoreboard": {
   "week": {
@@ -332,7 +332,7 @@
      "text": "Passing Touchdown",
      "abbreviation": "TD"
     },
-    "text": "J.Allen pass deep right to K.Coleman for 31 yards, TOUCHDOWN. T.Bass extra point is GOOD.",
+    "text": "J.Allen pass deep right to K.Coleman for 31 yards, TOUCHDOWN.",
     "awayScore": 21,
     "homeScore": 13,
     "period": {
@@ -352,6 +352,12 @@
      "name": "touchdown",
      "displayName": "Touchdown",
      "abbreviation": "TD"
+    },
+    "pointAfterAttempt": {
+     "id": 0,
+     "text": "Not Available",
+     "abbreviation": "NA",
+     "value": 0
     }
    }
   ],
@@ -462,7 +468,7 @@
         "text": "Passing Touchdown",
         "abbreviation": "TD"
        },
-       "text": "J.Allen pass deep right to K.Coleman for 31 yards, TOUCHDOWN. T.Bass extra point is GOOD.",
+       "text": "J.Allen pass deep right to K.Coleman for 31 yards, TOUCHDOWN.",
        "awayScore": 21,
        "homeScore": 13,
        "period": {
@@ -499,6 +505,12 @@
         "name": "touchdown",
         "displayName": "Touchdown",
         "abbreviation": "TD"
+       },
+       "pointAfterAttempt": {
+        "id": 0,
+        "text": "Not Available",
+        "abbreviation": "NA",
+        "value": 0
        }
       }
      ]

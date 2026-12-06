@@ -44,7 +44,8 @@ during real games; hand-edit copies for the rest.
   "dd": "1ST & 10",           // uppercase, ≤10 chars, "" if none
   "spot": "NE 12",            // ≤6 chars
   "redzone": true,            // true only when BUF has ball inside opp 20 (see red zone note below)
-  "event": { "id": "401772…", "type": "TD" },  // TD|FG|SAFETY|TAKEAWAY|WIN|null
+  "brk": "tv",                // optional: why the game is stopped (see stoppage note below); omitted when none
+  "event": { "id": "401772…", "type": "TD" },  // TD|XP|2PT|FG|SAFETY|TAKEAWAY|WIN|null
                               // TAKEAWAY also has optional "kind": "INT" | "FUMBLE" (omitted on other types)
   "next": { "day": "SUN 12/6", "time": "4:25 PM", "opp": "AT PATRIOTS",
             "tv": "CBS", "kickoff": 1796592300 },   // times in America/New_York
@@ -55,7 +56,16 @@ during real games; hand-edit copies for the rest.
 **Events (stateless):** derived from `situation.lastPlay` / latest scoring play. `event.id` = ESPN play
 id; the board plays an animation only when the id changes, and ignores events older than ~3 minutes
 after a reboot.
-- `TD`: Bills scoring play whose type text contains "Touchdown" (no animation for the PAT/2-pt).
+- `TD`: Bills scoring play whose type text contains "Touchdown".
+- `XP` / `2PT`: good Bills extra point / two-point conversion. ESPN logs **no separate play** for the try: about 3 min
+  after the TD is first logged it appends it to the TD play's text ("...TOUCHDOWN." becomes "...TOUCHDOWN. T.Bass extra
+  point is GOOD, ..." / "TWO-POINT CONVERSION ATTEMPT. ... ATTEMPT SUCCEEDS.") and fills the play's `pointAfterAttempt`
+  (`{id 61, "Extra Point Good", value 1}` / `{"Two Point Pass", value 2}`; `{id 0, "Not Available"}` before, value 0 =
+  failed). The relay checks the text first, `pointAfterAttempt` as the fallback. Once the try is on the play the event
+  becomes `XP` / `2PT` with id **`<TD play id>-pat`** (never the TD's own id), announced up to **600 s** after the TD's
+  wallclock (the 240 s window is too short for it). Missed, blocked or failed tries: the event stays `TD`. The board plays
+  a `-pat` event's TD first if it has not played `<TD play id>` yet (both arrived in one poll, or after a reboot), then
+  the PAT clip. Boards without the clips ignore the unknown types (they have played the TD already). Additive.
 - `FG`: Bills "Field Goal Good".
 - `SAFETY`: Bills defense safety (reuse FG-style "+2" screen).
 - `TAKEAWAY`: opponent play with "Interception" or "Fumble" where BUF gains possession. Carries an optional
@@ -64,12 +74,27 @@ after a reboot.
 - `WIN`: state `post` and BUF score > opp score (id = game id + "-final").
 
 **Red zone (stateless):** `situation.isRedZone` and BUF possession, unless the drive is already over: ESPN keeps
-`isRedZone`/`possession` until the next possession is logged. Over = `situation.lastPlay` is a scoring play
+`isRedZone`/`possession` until the next possession is logged. An empty or missing `situation.possessionText` means
+ESPN is between possessions (seen 33 s after a BUF TD with a stale `isRedZone` and possession BUF): red zone off. Over = `situation.lastPlay` is a scoring play
 (`scoringPlay`, or `scoreValue` > 0 on the scoreboard shape), a TD / FG try (good, missed, blocked) / extra point /
 two-point / safety, kickoff, punt, interception, opponent fumble recovery, turnover on downs, or any play whose
 `start.team.id` differs from `end.team.id`. When `lastPlay` is administrative (a TV timeout follows nearly every
 score; also timeouts, two-minute warning, end of quarter/half) the latest non-administrative play in the summary is
 used instead; without a summary the plain `isRedZone` rule applies.
+
+**Stoppage label `brk` (stateless, additive, owner approved 2026-12-06):** set only while ESPN's latest play is a
+stoppage, so it clears as soon as the next play is logged. Latest play = the newer (by sequence) of the summary's last
+play and `situation.lastPlay` (the summary usually lags the scoreboard by a play). Only while `state` is `in` and not at
+halftime; omitted otherwise. Values:
+- `"tv"`: "Official Timeout" (TV timeout).
+- `"to_buf"` / `"to_opp"`: "Timeout" by the Bills / the opponent. The play's team ids are the team **with the ball**, not
+  the caller, so the caller comes from the text ("Timeout #1 by NE at 09:05."): `BUF` -> `to_buf`, any other team ->
+  `to_opp` (ESPN's play text has its own abbreviations, e.g. "HST", "LA"). No readable caller -> no label.
+- `"2min"`: "Two-minute warning".
+- `"end1"` / `"end3"` / `"end4"`: "End Period" for that quarter, from the play's period or the text "END QUARTER 3" (the
+  status has already moved on to the next quarter, 15:00). The end of the 2nd ("End of Half") is the halftime screen and
+  overtime period ends get no label.
+Boards treat a missing or unknown `brk` as none; older boards ignore the field.
 
 **Poll schedule:** `in` → 3 s; game day `pre` within 3 h → 60 s; `pre` otherwise → 15 min;
 `post` → 15 min; `none` → 6 h. The relay caches `/bills` for 1 s (Cache API + isolate memory, `cache-control:

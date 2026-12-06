@@ -3,10 +3,15 @@
  * ESPN field shapes: see test/fixtures/FIELD_NOTES.md.
  */
 import { DEFAULT_OPP_COLORS, opponentColors } from "./colors";
-import type { BillsInputs, BillsResponse, EventType, GameState, Json, TakeawayKind } from "./types";
+import type { BillsInputs, BillsResponse, Brk, EventType, GameState, Json, TakeawayKind } from "./types";
 
 /** An event is only announced while its play is at most this old (seconds). */
 export const EVENT_WINDOW_S = 240;
+/**
+ * XP / 2PT window, from the TD play's wallclock: ESPN appends the try to the TD play's text about 3 min after the TD
+ * is first logged (live capture 2026-12-06: TD 23:30:22Z, "extra point is GOOD" first seen 23:34:45Z).
+ */
+export const PAT_WINDOW_S = 600;
 
 const BUF_ABBR = "BUF";
 const BUF_ID = "2";
@@ -26,7 +31,8 @@ const TAKEAWAY_RE = /interception|fumble recovery \(opponent\)|opp fumble recove
  */
 const DRIVE_OVER_RE =
   /touchdown|field goal|extra point|two[- ]?point|2[- ]?pt|safety|kickoff|punt|interception|fumble recovery \(opponent\)|opp fumble recovery|fumble return|turnover on downs/i;
-/** Administrative plays that say nothing about the drive (TV timeouts follow nearly every score). */
+/** Administrative plays that say nothing about the drive (TV timeouts follow nearly every score). Stoppage labels
+ * (`brk`, breakOf) are a subset of these. */
 const ADMIN_PLAY_RE = /timeout|two-minute warning|end period|end of quarter|end quarter|end of half/i;
 
 // ---------------------------------------------------------------------------------------------
@@ -314,9 +320,12 @@ interface PlayRef {
   seq: number;
   wallMs: number | null;
   typeText: string;
+  text: string;
+  period: number; // 0 = unknown
   startTeam: string;
   endTeam: string;
   scoring: boolean;
+  pat: PatType | null; // good try after a TD (TD plays only)
 }
 
 function flattenPlays(summary: Json, gameId: string): PlayRef[] {
@@ -331,13 +340,39 @@ function flattenPlays(summary: Json, gameId: string): PlayRef[] {
         seq: num(p?.sequenceNumber, NaN) || seqFromId(id, gameId),
         wallMs: parseMs(p?.wallclock),
         typeText: str(p?.type?.text),
+        text: str(p?.text),
+        period: num(p?.period?.number, 0),
         startTeam: str(p?.start?.team?.id),
         endTeam: str(p?.end?.team?.id),
         scoring: p?.scoringPlay === true,
+        pat: patOf(str(p?.text), p?.pointAfterAttempt),
       });
     }
   }
   return plays;
+}
+
+/** Summary plays oldest first (by sequence). Shared by the red-zone look-back and the stoppage label. */
+function summaryPlaysBySeq(summary: Json, gameId: string): PlayRef[] {
+  return summaryUsable(summary) ? flattenPlays(summary, gameId).sort((a, b) => a.seq - b.seq) : [];
+}
+
+type PatType = "XP" | "2PT";
+
+/**
+ * Good try after a TD. ESPN logs no separate PAT play: it appends the try to the TD play's text ("...TOUCHDOWN.
+ * T.Bass extra point is GOOD, ..." / "TWO-POINT CONVERSION ATTEMPT. ... ATTEMPT SUCCEEDS.") and fills
+ * `pointAfterAttempt` ({id 61 "Extra Point Good", value 1} / {"Two Point Pass", value 2}; {id 0 "Not Available"}
+ * until then; value 0 = failed). The text is checked first, the structured field is the fallback.
+ */
+function patOf(text: string, pat: Json): PatType | null {
+  if (/extra point is good/i.test(text)) return "XP";
+  if (/two-point conversion attempt[\s\S]*attempt succeeds/i.test(text)) return "2PT";
+  const value = num(pat?.value, 0);
+  const label = str(pat?.text);
+  if (value === 1 && /extra point good/i.test(label)) return "XP";
+  if (value === 2 && /two[- ]point/i.test(label)) return "2PT";
+  return null;
 }
 
 function eventOut(c: EventOut): EventOut {
@@ -358,7 +393,9 @@ function eventFromSummary(summary: Json, gameId: string, bufId: string, nowMs: n
     kind?: TakeawayKind;
     seq: number;
     wallMs: number | null;
+    windowS: number;
   }
+  // Keyed by play id (a TD and its PAT share one play).
   const cands = new Map<string, Cand>();
 
   for (const sp of arr(summary?.scoringPlays)) {
@@ -367,13 +404,26 @@ function eventFromSummary(summary: Json, gameId: string, bufId: string, nowMs: n
     const type = classifyScore(str(sp?.type?.text), str(sp?.scoringType?.name));
     if (!type) continue;
     const ref = byId.get(id);
-    cands.set(id, { id, type, seq: ref?.seq ?? seqFromId(id, gameId), wallMs: ref?.wallMs ?? null });
+    const seq = ref?.seq ?? seqFromId(id, gameId);
+    const wallMs = ref?.wallMs ?? null;
+    // Once the good try is on the TD play the event becomes XP / 2PT with its own id, so a board that already
+    // played the TD plays the PAT clip; a board that never saw the TD plays both (TD first).
+    const pat = type === "TD" ? ref?.pat ?? patOf(str(sp?.text), sp?.pointAfterAttempt) : null;
+    if (pat) cands.set(id, { id: `${id}-pat`, type: pat, seq, wallMs, windowS: PAT_WINDOW_S });
+    else cands.set(id, { id, type, seq, wallMs, windowS: EVENT_WINDOW_S });
   }
   for (const p of plays) {
     // TD beats TAKEAWAY for pick-sixes: never overwrite a scoring candidate.
     if (cands.has(p.id)) continue;
     if (p.startTeam && p.startTeam !== bufId && p.endTeam === bufId && TAKEAWAY_RE.test(p.typeText)) {
-      cands.set(p.id, { id: p.id, type: "TAKEAWAY", kind: takeawayKind(p.typeText), seq: p.seq, wallMs: p.wallMs });
+      cands.set(p.id, {
+        id: p.id,
+        type: "TAKEAWAY",
+        kind: takeawayKind(p.typeText),
+        seq: p.seq,
+        wallMs: p.wallMs,
+        windowS: EVENT_WINDOW_S,
+      });
     }
   }
 
@@ -383,7 +433,7 @@ function eventFromSummary(summary: Json, gameId: string, bufId: string, nowMs: n
 
   if (best.wallMs !== null) {
     const ageS = (nowMs - best.wallMs) / 1000;
-    return ageS <= EVENT_WINDOW_S && ageS >= -FUTURE_SKEW_S ? eventOut(best) : null;
+    return ageS <= best.windowS && ageS >= -FUTURE_SKEW_S ? eventOut(best) : null;
   }
   // No wallclock: only if it is among the last few plays of the game.
   if (!plays.length) return null;
@@ -401,6 +451,8 @@ function eventFromLastPlay(situation: Json, bufId: string): EventOut | null {
   const teamId = str(lp?.team?.id);
   if (teamId === bufId) {
     const t = classifyScore(typeText, "") ?? (num(lp?.scoreValue) === 6 ? "TD" : null);
+    const pat = t === "TD" ? patOf(str(lp?.text), lp?.pointAfterAttempt) : null;
+    if (pat) return { id: `${id}-pat`, type: pat };
     if (t) return { id, type: t };
   }
   const start = str(lp?.start?.team?.id);
@@ -441,9 +493,7 @@ function lastDrivePlay(situation: Json, summary: Json, gameId: string): DrivePla
   const lp = drivePlayFromLastPlay(situation?.lastPlay);
   if (!lp || !ADMIN_PLAY_RE.test(lp.typeText)) return lp;
   if (!summaryUsable(summary)) return null;
-  const plays = flattenPlays(summary, gameId)
-    .filter((p) => !ADMIN_PLAY_RE.test(p.typeText))
-    .sort((a, b) => a.seq - b.seq);
+  const plays = summaryPlaysBySeq(summary, gameId).filter((p) => !ADMIN_PLAY_RE.test(p.typeText));
   const p = plays[plays.length - 1];
   return p ? { typeText: p.typeText, text: "", scoring: p.scoring, startTeam: p.startTeam, endTeam: p.endTeam } : null;
 }
@@ -454,6 +504,63 @@ function driveOver(p: DrivePlay | null): boolean {
   if (p.scoring || DRIVE_OVER_RE.test(p.typeText) || /turnover on downs/i.test(p.text)) return true;
   // Turnover on downs has no play type of its own: the offense at the snap differs from the team with the ball after.
   return !!p.startTeam && !!p.endTeam && p.startTeam !== p.endTeam;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stoppage label (`brk`)
+
+interface LatestPlay {
+  seq: number;
+  typeText: string;
+  text: string;
+  period: number;
+}
+
+/**
+ * ESPN's latest play: the newer (by sequence) of the summary's last play and the scoreboard's situation.lastPlay.
+ * The summary usually lags the scoreboard by a play (live capture: scoreboard lastPlay = Official Timeout while the
+ * summary still ended with the TD before it), so taking only one of them would show a label late or miss it.
+ */
+function latestPlay(situation: Json, summary: Json, gameId: string): LatestPlay | null {
+  const plays = summaryPlaysBySeq(summary, gameId);
+  const last = plays[plays.length - 1];
+  let best: LatestPlay | null = last
+    ? { seq: last.seq, typeText: last.typeText, text: last.text, period: last.period }
+    : null;
+  const lp = situation?.lastPlay;
+  const id = str(lp?.id);
+  if (id) {
+    const seq = num(lp?.sequenceNumber, NaN) || seqFromId(id, gameId);
+    if (!best || seq > best.seq) {
+      best = { seq, typeText: str(lp?.type?.text), text: str(lp?.text), period: num(lp?.period?.number, 0) };
+    }
+  }
+  return best;
+}
+
+/**
+ * Stoppage label for the latest play, or null. Only set while that stoppage IS the latest play, so it clears as soon
+ * as the next play is logged. A team timeout's team ids are the team WITH THE BALL, not the caller, so the caller
+ * comes from the text ("Timeout #1 by NE at 09:05."): BUF -> to_buf, any other team -> to_opp (ESPN's play text
+ * uses its own abbreviations, e.g. "HST" / "LA" for HOU / LAR, so the opponent is "not BUF" rather than an exact
+ * match). End of quarter: the quarter from the play's period, else the text ("END QUARTER 3"); the scoreboard has
+ * already moved on to the next quarter by then. The end of the 2nd is "End of Half" (halftime screen): no label.
+ */
+function breakOf(p: LatestPlay | null): Brk | null {
+  if (!p) return null;
+  const t = p.typeText.trim();
+  if (/^official timeout$/i.test(t)) return "tv";
+  if (/^timeout$/i.test(t)) {
+    const by = /\bby\s+([A-Z]{2,4})\b/i.exec(p.text)?.[1]?.toUpperCase();
+    if (!by) return null;
+    return by === BUF_ABBR ? "to_buf" : "to_opp";
+  }
+  if (/^two-minute warning$/i.test(t)) return "2min";
+  if (/^end (period|of quarter)$/i.test(t)) {
+    const q = p.period || num(/end quarter (\d+)/i.exec(p.text)?.[1], 0);
+    return q === 1 ? "end1" : q === 3 ? "end3" : q === 4 ? "end4" : null;
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -537,8 +644,19 @@ export function buildBills(inputs: BillsInputs, nowMs: number): BillsResponse {
     out.poss = poss && poss === bufId ? "BUF" : poss && poss === oppId ? "OPP" : null;
     out.dd = str(situation.shortDownDistanceText).toUpperCase().slice(0, 10);
     out.spot = str(situation.possessionText).toUpperCase().slice(0, 6);
+    // An empty possessionText means ESPN is between possessions (seen 33 s after a BUF TD, with a stale isRedZone
+    // and possession BUF): red zone off even without a summary to look back in.
     out.redzone =
-      situation.isRedZone === true && out.poss === "BUF" && !driveOver(lastDrivePlay(situation, summary, gameId));
+      situation.isRedZone === true &&
+      out.poss === "BUF" &&
+      out.spot !== "" &&
+      !driveOver(lastDrivePlay(situation, summary, gameId));
+  }
+
+  // Stoppage label (live, not halftime)
+  if (state === "in" && !half) {
+    const brk = breakOf(latestPlay(situation, summary, gameId));
+    if (brk) out.brk = brk;
   }
 
   // Next game
