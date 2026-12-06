@@ -689,7 +689,11 @@ static void test_anim_decoder_matches_gifs() {
     TEST_ASSERT_EQUAL_UINT32(sum, animBakedMs(*an));
     TEST_ASSERT_EQUAL_UINT32(sum + e.tailMs, animTotalMs(*an));
   }
-  // Only touchdown and bills_win have a dynamic last frame.
+  // touchdown, extra_point, two_point (live screen) and bills_win (final) have a dynamic last frame.
+  TEST_ASSERT_EQUAL(AnimTail::Live, animByName("extra_point")->tail);
+  TEST_ASSERT_EQUAL(1500, animByName("extra_point")->tailMs);
+  TEST_ASSERT_EQUAL(AnimTail::Live, animByName("two_point")->tail);
+  TEST_ASSERT_EQUAL(1500, animByName("two_point")->tailMs);
   TEST_ASSERT_EQUAL(AnimTail::Live, animByName("touchdown")->tail);
   TEST_ASSERT_EQUAL(1500, animByName("touchdown")->tailMs);
   TEST_ASSERT_EQUAL(AnimTail::Final, animByName("bills_win")->tail);
@@ -774,6 +778,26 @@ static void test_dynamic_tail_matches_gif_last_frames() {
   renderAnimTail(f, AnimTail::Final, win, SelectInput());
   assertFrameEquals(EXPECTED_bills_win_last, f, "bills_win tail");
   assertFrameEquals(EXPECTED_final_win, f, "bills_win tail is final_win");
+
+  // extra_point / two_point end on live(28 / 29, 17, Q3, 8:42, ball on the opponent side), drawn from the state.
+  BillsState xp = tdState();
+  renderAnimTail(f, AnimTail::Live, xp, SelectInput());
+  assertFrameEquals(EXPECTED_extra_point_last, f, "extra_point tail");
+  BillsState two = tdState();
+  two.bufScore = 29;
+  renderAnimTail(f, AnimTail::Live, two, SelectInput());
+  assertFrameEquals(EXPECTED_two_point_last, f, "two_point tail");
+  for (AnimId id : {AnimId::ExtraPoint, AnimId::TwoPoint}) {   // the demo samples give the same frames
+    for (int i = 0; i < demoStepCount(); i++) {
+      if (demoStep(i).anim != id) continue;
+      BillsState ds;
+      SelectInput di;
+      demoPrepare(demoStep(i), 0, ds, di);
+      renderAnimTail(f, AnimTail::Live, ds, di);
+      assertFrameEquals(id == AnimId::ExtraPoint ? EXPECTED_extra_point_last : EXPECTED_two_point_last, f,
+                        demoStep(i).name);
+    }
+  }
 }
 
 static BillsState tdStateForBreak() {
@@ -1264,6 +1288,11 @@ static void test_event_playback_timeline() {
   TEST_ASSERT_EQUAL(2440, animTotalMs(*animFor(AnimId::Safety)));
   TEST_ASSERT_EQUAL(2660, animTotalMs(*animFor(AnimId::FieldGoal)));
   TEST_ASSERT_EQUAL(2460, animTotalMs(*animFor(AnimId::TakeawayInt)));
+  // PAT clips (pat mockups): ~1.4 s of clip, then 1.5 s of the live screen.
+  TEST_ASSERT_EQUAL(1360, animBakedMs(*animFor(AnimId::ExtraPoint)));
+  TEST_ASSERT_EQUAL(2860, animTotalMs(*animFor(AnimId::ExtraPoint)));
+  TEST_ASSERT_EQUAL(1480, animBakedMs(*animFor(AnimId::TwoPoint)));
+  TEST_ASSERT_EQUAL(2980, animTotalMs(*animFor(AnimId::TwoPoint)));
   // millis() wrap-around mid-animation
   p.playDirect(AnimId::FieldGoal, 0xFFFFFF00u);
   TEST_ASSERT_TRUE(p.position(0xFFFFFF00u + 1000).active);
@@ -1286,6 +1315,159 @@ static void test_event_playback_timeline() {
   TEST_ASSERT_EQUAL(AnimId::Safety, q.currentAnim());
   q.stop();
   TEST_ASSERT_FALSE(q.active());
+}
+
+// ------------------------------------------------------------------ extra point / two-point (relay XP / 2PT)
+static void test_pat_event_mapping() {
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, animForEvent("XP", ""));
+  TEST_ASSERT_EQUAL(AnimId::TwoPoint, animForEvent("2PT", ""));
+  TEST_ASSERT_EQUAL(AnimId::None, animForEvent("PAT", ""));
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, animForCommand("xp"));
+  TEST_ASSERT_EQUAL(AnimId::TwoPoint, animForCommand("2pt"));
+  char td[28];
+  TEST_ASSERT_TRUE(patTouchdownId("4018731052718-pat", td, sizeof td));
+  TEST_ASSERT_EQUAL_STRING("4018731052718", td);
+  TEST_ASSERT_FALSE(patTouchdownId("4018731052718", td, sizeof td));
+  TEST_ASSERT_EQUAL_STRING("", td);
+  TEST_ASSERT_FALSE(patTouchdownId("-pat", td, sizeof td));
+  TEST_ASSERT_FALSE(patTouchdownId("12-PAT", td, sizeof td));
+  TEST_ASSERT_FALSE(patTouchdownId(nullptr, td, sizeof td));
+  char tiny[4];
+  TEST_ASSERT_FALSE(patTouchdownId("12345-pat", tiny, sizeof tiny));   // does not fit
+  // Relay cases: TD first (id = play id), then XP / 2PT with "<play id>-pat".
+  const BillsState t = parseCase("bills-td"), x = parseCase("bills-xp"), two = parseCase("bills-2pt");
+  TEST_ASSERT_EQUAL_STRING("TD", t.eventType);
+  TEST_ASSERT_EQUAL_STRING("XP", x.eventType);
+  TEST_ASSERT_EQUAL_STRING("401873105640-pat", x.eventId);
+  TEST_ASSERT_EQUAL_STRING("2PT", two.eventType);
+  TEST_ASSERT_EQUAL(AnimId::TwoPoint, animForEvent(two.eventType, two.eventKind));
+}
+
+static void test_pat_after_its_touchdown_plays_only_the_clip() {
+  FakeStore st;
+  EventPlayer p(&st);
+  p.begin();
+  const BillsState td = parseCase("bills-td"), xp = parseCase("bills-xp");
+  TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(td, 0, false));
+  const uint32_t tTd = animTotalMs(*animFor(AnimId::Touchdown));
+  p.update(tTd);
+  TEST_ASSERT_FALSE(p.active());
+  // ~4 min later ESPN appends the try: only the PAT clip.
+  TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(xp, 240000, false));
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, p.currentAnim());
+  TEST_ASSERT_EQUAL_STRING("", p.queuedId());
+  TEST_ASSERT_EQUAL(2, st.saves);
+  TEST_ASSERT_EQUAL_STRING("401873105640-pat", st.id);
+  p.update(240000 + animTotalMs(*animFor(AnimId::ExtraPoint)));
+  TEST_ASSERT_FALSE(p.active());
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(xp, 250000, false));
+  // The try arrives while the touchdown is still playing: queued behind it, no second touchdown.
+  FakeStore st2;
+  EventPlayer q(&st2);
+  q.begin();
+  q.onState(td, 0, false);
+  TEST_ASSERT_EQUAL(EventDecision::Queued, q.onState(xp, 1000, false));
+  TEST_ASSERT_EQUAL_STRING("401873105640-pat", q.queuedId());
+  q.update(tTd);
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, q.currentAnim());
+  TEST_ASSERT_EQUAL_STRING("", q.queuedId());
+  TEST_ASSERT_EQUAL(2, st2.saves);
+  // After a reboot with the TD stored, the try plays only its clip.
+  FakeStore st3;
+  strcpy(st3.id, "401873105640");
+  EventPlayer r(&st3);
+  r.begin();
+  TEST_ASSERT_EQUAL(EventDecision::Started, r.onState(xp, 0, false));
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, r.currentAnim());
+}
+
+static void test_pat_without_its_touchdown_plays_touchdown_first() {
+  // TD and try in the same poll (or the board missed the TD): touchdown, then the PAT clip.
+  FakeStore st;
+  EventPlayer p(&st);
+  p.begin();
+  const BillsState xp = parseCase("bills-xp");
+  TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(xp, 1000, false));
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, p.currentAnim());
+  TEST_ASSERT_EQUAL_STRING("401873105640", st.id);              // the TD is stored when it starts
+  TEST_ASSERT_EQUAL_STRING("401873105640-pat", p.queuedId());
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(xp, 1100, false));   // every later poll: nothing new
+  const uint32_t tTd = animTotalMs(*animFor(AnimId::Touchdown));
+  p.update(1000 + tTd - 1);
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, p.currentAnim());
+  p.update(1000 + tTd);
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, p.currentAnim());
+  TEST_ASSERT_EQUAL(0, p.position(1000 + tTd).frame);
+  TEST_ASSERT_EQUAL_STRING("401873105640-pat", st.id);
+  TEST_ASSERT_EQUAL(2, st.saves);
+  p.update(1000 + tTd + animTotalMs(*animFor(AnimId::ExtraPoint)));
+  TEST_ASSERT_FALSE(p.active());
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(xp, 999999, false));
+  // Reboot between the touchdown and the clip (TD stored): only the clip remains.
+  FakeStore st2;
+  {
+    EventPlayer a(&st2);
+    a.begin();
+    a.onState(xp, 0, false);
+  }
+  EventPlayer b(&st2);
+  b.begin();
+  TEST_ASSERT_EQUAL(EventDecision::Started, b.onState(xp, 10, false));
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, b.currentAnim());
+  // Busy with another animation: queued as touchdown + clip.
+  FakeStore st3;
+  EventPlayer c(&st3);
+  c.begin();
+  c.onState(evState("F1", "FG"), 0, false);
+  const BillsState two = parseCase("bills-2pt");
+  TEST_ASSERT_EQUAL(EventDecision::Queued, c.onState(two, 100, false));
+  const uint32_t tFg = animTotalMs(*animFor(AnimId::FieldGoal));
+  c.update(tFg);
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, c.currentAnim());
+  TEST_ASSERT_EQUAL_STRING("401873105640", st3.id);
+  TEST_ASSERT_EQUAL_STRING("401873105640-pat", c.queuedId());
+  c.update(tFg + tTd);
+  TEST_ASSERT_EQUAL(AnimId::TwoPoint, c.currentAnim());
+  TEST_ASSERT_EQUAL_STRING("401873105640-pat", st3.id);
+  TEST_ASSERT_EQUAL(3, st3.saves);
+  // The TD queued behind something else, then its try arrives: the try replaces it but keeps touchdown-first.
+  FakeStore st4;
+  EventPlayer d(&st4);
+  d.begin();
+  d.onState(evState("F2", "FG"), 0, false);
+  TEST_ASSERT_EQUAL(EventDecision::Queued, d.onState(parseCase("bills-td"), 100, false));
+  TEST_ASSERT_EQUAL(EventDecision::Queued, d.onState(xp, 200, false));
+  d.update(tFg);
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, d.currentAnim());
+  d.update(tFg + tTd);
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, d.currentAnim());
+  // Mocks chain the same way and never persist.
+  FakeStore st5;
+  EventPlayer m(&st5);
+  m.begin();
+  TEST_ASSERT_EQUAL(EventDecision::Started, m.onState(xp, 0, true));
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, m.currentAnim());
+  m.update(tTd);
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, m.currentAnim());
+  TEST_ASSERT_EQUAL(0, st5.saves);
+  // An XP id without the -pat suffix (unexpected) just plays the clip; safe mode marks the try handled.
+  EventPlayer n(nullptr);
+  TEST_ASSERT_EQUAL(EventDecision::Started, n.onState(evState("77", "XP"), 0, false));
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, n.currentAnim());
+  FakeStore st6;
+  EventPlayer sm(&st6);
+  sm.begin();
+  sm.skip(xp, false);
+  TEST_ASSERT_FALSE(sm.active());
+  TEST_ASSERT_EQUAL_STRING("401873105640-pat", st6.id);
+  TEST_ASSERT_EQUAL(EventDecision::Ignored, sm.onState(xp, 0, false));
+  // playDirect drops a pending touchdown + clip chain.
+  EventPlayer pd(nullptr);
+  pd.onState(xp, 0, false);
+  pd.playDirect(AnimId::Safety, 10);
+  TEST_ASSERT_EQUAL_STRING("", pd.queuedId());
+  pd.update(10 + animTotalMs(*animFor(AnimId::Safety)));
+  TEST_ASSERT_FALSE(pd.active());
 }
 
 // ------------------------------------------------------------------ demo mode
@@ -2459,6 +2641,9 @@ int main() {
   RUN_TEST(test_event_mock_plays_but_never_persists);
   RUN_TEST(test_event_queue_latest_wins);
   RUN_TEST(test_event_playback_timeline);
+  RUN_TEST(test_pat_event_mapping);
+  RUN_TEST(test_pat_after_its_touchdown_plays_only_the_clip);
+  RUN_TEST(test_pat_without_its_touchdown_plays_touchdown_first);
   RUN_TEST(test_demo_steps_match_mockups);
   RUN_TEST(test_demo_covers_everything_and_renders);
   RUN_TEST(test_updating_screen);

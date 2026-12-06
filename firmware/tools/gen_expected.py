@@ -59,7 +59,8 @@ ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/"
 # (gif name, C identifier, dynamic last frame: not baked into the firmware data)
 GIFS = [("touchdown", "touchdown", True), ("field_goal", "field_goal", False), ("takeaway", "takeaway_int", False),
         ("takeaway_fumble", "takeaway_fumble", False), ("takeaway_generic", "takeaway_generic", False),
-        ("safety", "safety", False), ("bills_win", "bills_win", True)]
+        ("safety", "safety", False), ("bills_win", "bills_win", True), ("extra_point", "extra_point", True),
+        ("two_point", "two_point", True)]
 
 
 def gif_frames(name):

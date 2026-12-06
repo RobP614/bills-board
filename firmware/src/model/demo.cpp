@@ -6,7 +6,7 @@
 
 enum Sample : uint8_t {
   S_LIVE, S_REDZONE, S_HALF, S_WIN, S_LOSS, S_NEXT, S_NEXT_LT24, S_GAMEDAY, S_OFFSEASON, S_WIFI, S_NOWIFI, S_TD, S_OTHER,
-  S_BRK_TV, S_BRK_TO_BUF, S_BRK_TO_OPP, S_BRK_2MIN, S_BRK_END1
+  S_BRK_TV, S_BRK_TO_BUF, S_BRK_TO_OPP, S_BRK_2MIN, S_BRK_END1, S_XP, S_2PT
 };
 
 static const DemoStep STEPS[] = {
@@ -27,6 +27,8 @@ static const DemoStep STEPS[] = {
     {"wifi setup", AnimId::None, 2500, S_WIFI},
     {"no internet", AnimId::None, 2500, S_NOWIFI},
     {"touchdown", AnimId::Touchdown, 0, S_TD},
+    {"extra point", AnimId::ExtraPoint, 0, S_XP},
+    {"two point", AnimId::TwoPoint, 0, S_2PT},
     {"field goal", AnimId::FieldGoal, 0, S_LIVE},
     {"takeaway (interception)", AnimId::TakeawayInt, 0, S_LIVE},
     {"takeaway (fumble)", AnimId::TakeawayFumble, 0, S_LIVE},
@@ -156,6 +158,11 @@ void demoPrepare(const DemoStep &step, uint32_t elapsedMs, BillsState &out, Sele
     case S_NOWIFI: in.offlineLong = true; break;
     case S_TD:   // touchdown() ends on live(28, 17, Q3, 8:42) with the ball on the opponent side
       s.bufScore = 28;
+      s.poss = Poss::Opp;
+      break;
+    case S_XP:    // extra_point() / two_point() end on live(28 / 29, 17, Q3, 8:42, ball on the opponent side)
+    case S_2PT:
+      s.bufScore = step.sample == S_XP ? 28 : 29;
       s.poss = Poss::Opp;
       break;
     default: break;

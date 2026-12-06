@@ -103,7 +103,7 @@ static void printHelp() {
   Serial.println("  S          soak stats: uptime, reset reason, min heap, max loop gap, polls, safe mode");
   Serial.println("  r          poll the relay now");
   Serial.println("  m <name>   show a relay mock fixture (m list = names, m live = back to real data)");
-  Serial.println("  a <type>   play an animation now: td | fg | safety | int | fumble | take | win");
+  Serial.println("  a <type>   play an animation now: td | xp | 2pt | fg | safety | int | fumble | take | win");
   Serial.println("  d          toggle demo mode: loop every screen and animation (no network needed)");
   Serial.println("  W          erase saved WiFi and reboot into the setup portal (same as BOOT held 5 s)");
   Serial.println("  t          hardware test screens: orientation -> color bars -> off");
@@ -244,7 +244,7 @@ static void handleLine(char *line) {   // "m <name>", "a <type>", "u" or "u!"
   if (line[0] == 'a') {
     const AnimId id = animForCommand(arg);
     if (id == AnimId::None) {
-      Serial.println("usage: a <td|fg|safety|int|fumble|take|win>");
+      Serial.println("usage: a <td|xp|2pt|fg|safety|int|fumble|take|win>");
     } else if (healthSafeMode()) {
       Serial.println("safe mode: animations are off");
     } else {

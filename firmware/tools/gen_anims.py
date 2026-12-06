@@ -6,7 +6,7 @@ Per animation: a palette (<= 256 colors, 0xRRGGBB) and a list of frames {offset,
 Frame data = RLE of palette indices in raster order (y*64+x): byte pairs (index, run) with run 1..255.
 Identical frames share one data block. Decoder: src/render/anim.cpp.
 
-The LAST frame of `touchdown` (live screen with the new score) and `bills_win` (final screen) is NOT baked:
+The LAST frame of `touchdown`, `extra_point`, `two_point` (live screen with the new score) and `bills_win` (final screen) is NOT baked:
 the firmware draws it from the current BillsState for the same duration (Anim.tail / Anim.tailMs).
 """
 import os
@@ -29,6 +29,8 @@ ANIMS = [
     ("takeaway_generic", R.takeaway(R.TAKEAWAY_KINDS[None]), None),
     ("safety", R.safety(), None),
     ("bills_win", R.bills_win(), "Final"),
+    ("extra_point", R.extra_point(), "Live"),
+    ("two_point", R.two_point(), "Live"),
 ]
 
 

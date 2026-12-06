@@ -33,7 +33,7 @@ struct Anim {
 // Index into ANIM_TABLE (gen/anims_gen.h). The order is fixed by tools/gen_anims.py.
 enum class AnimId : uint8_t {
   None = 255,
-  Touchdown = 0, FieldGoal, TakeawayInt, TakeawayFumble, TakeawayGeneric, Safety, BillsWin
+  Touchdown = 0, FieldGoal, TakeawayInt, TakeawayFumble, TakeawayGeneric, Safety, BillsWin, ExtraPoint, TwoPoint
 };
 
 // Decodes baked frame `index` into `out`. Returns false (out unchanged) if the index is out of range or

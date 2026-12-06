@@ -9,6 +9,8 @@ static bool eq(const char *a, const char *b) { return a && b && !strcmp(a, b); }
 AnimId animForEvent(const char *type, const char *kind) {
   if (!type) return AnimId::None;
   if (eq(type, "TD")) return AnimId::Touchdown;
+  if (eq(type, "XP")) return AnimId::ExtraPoint;
+  if (eq(type, "2PT")) return AnimId::TwoPoint;
   if (eq(type, "FG")) return AnimId::FieldGoal;
   if (eq(type, "SAFETY")) return AnimId::Safety;
   if (eq(type, "WIN")) return AnimId::BillsWin;
@@ -23,6 +25,8 @@ AnimId animForEvent(const char *type, const char *kind) {
 AnimId animForCommand(const char *arg) {
   if (!arg) return AnimId::None;
   if (eq(arg, "td")) return AnimId::Touchdown;
+  if (eq(arg, "xp")) return AnimId::ExtraPoint;
+  if (eq(arg, "2pt")) return AnimId::TwoPoint;
   if (eq(arg, "fg")) return AnimId::FieldGoal;
   if (eq(arg, "safety")) return AnimId::Safety;
   if (eq(arg, "int")) return AnimId::TakeawayInt;
@@ -41,6 +45,18 @@ const char *takeawayWord(const char *kind) {
   if (eq(kind, "INT")) return "PICKED OFF";
   if (eq(kind, "FUMBLE")) return "FUMBLE";
   return "TAKEAWAY";
+}
+
+bool patTouchdownId(const char *id, char *out, size_t outSize) {
+  static const char SUFFIX[] = "-pat";
+  const size_t suf = sizeof SUFFIX - 1;
+  if (outSize) out[0] = 0;
+  if (!id) return false;
+  const size_t n = strlen(id);
+  if (n <= suf || strcmp(id + n - suf, SUFFIX) != 0 || n - suf >= outSize) return false;
+  memcpy(out, id, n - suf);
+  out[n - suf] = 0;
+  return true;
 }
 
 void renderAnimTail(Frame &f, AnimTail tail, const BillsState &s, const SelectInput &in) {
@@ -92,27 +108,48 @@ void EventPlayer::skip(const BillsState &s, bool mock) {
   }
 }
 
+void EventPlayer::queue(const char *id, AnimId anim, bool tdFirst, bool mock) {
+  queued_ = true;
+  copyId(queuedId_, sizeof queuedId_, id);
+  queuedAnim_ = anim;
+  queuedTdFirst_ = tdFirst;
+  queuedMock_ = mock;
+}
+
+void EventPlayer::startChain(const char *id, AnimId anim, bool tdFirst, bool mock, uint32_t nowMs) {
+  char td[sizeof lastId_];
+  if (tdFirst && patTouchdownId(id, td, sizeof td)) {
+    startEvent(td, AnimId::Touchdown, mock, nowMs);   // persisted as the TD's id: a reboot now plays only the PAT
+    queue(id, anim, false, mock);
+  } else {
+    startEvent(id, anim, mock, nowMs);
+  }
+}
+
 EventDecision EventPlayer::onState(const BillsState &s, uint32_t nowMs, bool mock) {
   if (!s.valid || !s.eventId[0] || !s.eventType[0]) return EventDecision::Ignored;
   const AnimId anim = animForEvent(s.eventType, s.eventKind);
   if (anim == AnimId::None) return EventDecision::Ignored;
-  if (eq(s.eventId, mock ? mockId_ : lastId_)) return EventDecision::Ignored;
+  const char *played = mock ? mockId_ : lastId_;
+  if (eq(s.eventId, played)) return EventDecision::Ignored;
   if (queued_ && eq(s.eventId, queuedId_)) return EventDecision::Ignored;
   update(nowMs);
+  // A PAT whose touchdown this board has not played (or started) yet: touchdown first.
+  char td[sizeof lastId_];
+  const bool tdFirst = (anim == AnimId::ExtraPoint || anim == AnimId::TwoPoint) &&
+                       patTouchdownId(s.eventId, td, sizeof td) && !eq(td, played);
   if (active()) {   // busy: queue (one slot, latest wins)
-    queued_ = true;
-    copyId(queuedId_, sizeof queuedId_, s.eventId);
-    queuedAnim_ = anim;
-    queuedMock_ = mock;
+    queue(s.eventId, anim, tdFirst, mock);
     return EventDecision::Queued;
   }
-  startEvent(s.eventId, anim, mock, nowMs);
+  startChain(s.eventId, anim, tdFirst, mock, nowMs);
   return EventDecision::Started;
 }
 
 void EventPlayer::playDirect(AnimId id, uint32_t nowMs) {
   if (!animFor(id)) return;
   queued_ = false;
+  queuedTdFirst_ = false;
   start(id, nowMs);
 }
 
@@ -123,7 +160,9 @@ void EventPlayer::update(uint32_t nowMs) {
   anim_ = AnimId::None;
   if (queued_) {
     queued_ = false;
-    startEvent(queuedId_, queuedAnim_, queuedMock_, nowMs);
+    char id[sizeof queuedId_];
+    copyId(id, sizeof id, queuedId_);   // startChain may queue the PAT again (behind its touchdown)
+    startChain(id, queuedAnim_, queuedTdFirst_, queuedMock_, nowMs);
   }
 }
 

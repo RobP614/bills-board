@@ -58,13 +58,15 @@ Good to know:
   "END 1ST" / "END 3RD" / "END 4TH" (`live_brk_*`). The red zone and the stale-clock rule win over a label; a missing
   or unknown `brk` means no label. Serial `s` shows the current label.
 - Event animations: when a poll returns an `event.id` different from the last one played, the animation for
-  `event.type` plays once (`TD` touchdown, `FG` field goal, `SAFETY` safety, `TAKEAWAY` takeaway with the word by
+  `event.type` plays once (`TD` touchdown, `XP` / `2PT` extra point / two-point clip, `FG` field goal, `SAFETY` safety, `TAKEAWAY` takeaway with the word by
   `event.kind`: `INT` "PICKED OFF", `FUMBLE` "FUMBLE", missing kind "TAKEAWAY"; `WIN` bills win), then the normal
   screen returns. Polling keeps running during an animation; a newer event that arrives meanwhile is queued
   (one slot, the latest wins) and plays afterwards. The id of the last animation is stored in flash (NVS namespace
   `bb`, key `evid`, written only when an animation starts), so a reboot never replays the same event but a new
-  one still plays. The last frame of touchdown (live screen with the new score) and bills win (final screen) is
-  drawn from the current data for the same duration, not stored.
+  one still plays. An `XP` / `2PT` event's id is `<TD play id>-pat`: if that TD has not played on this board (both
+  arrived in one poll, or the board was off), the touchdown plays first, then the clip. The last frame of touchdown,
+  extra point and two-point (live screen with the new score) and bills win (final screen) is drawn from the current
+  data for the same duration, not stored.
 - Mock fixtures (`m <name>`) trigger animations too (handy for testing) but never write the stored id; the same
   mock event plays once until `m live` (use `a <type>` to replay on demand).
 - Idle screens (state `pre` / `none`, all by Eastern local time): kickoff within 21 days and not game day shows the
@@ -89,7 +91,7 @@ Single keys act immediately; `m` starts a line that ends with Enter.
 | `m <name>` | show a relay mock fixture (fetches `?mock=<name>` once; stays until `m live` or reboot; its clocks use the fixture's own `ts`, frozen) |
 | `m list` | print the relay's mock names |
 | `m live` | leave mock mode and go back to real data |
-| `a <type>` | play an animation now: `td`, `fg`, `safety`, `int`, `fumble`, `take` (generic takeaway), `win`. Uses the current data for the last frame; never stored |
+| `a <type>` | play an animation now: `td`, `xp`, `2pt`, `fg`, `safety`, `int`, `fumble`, `take` (generic takeaway), `win`. Uses the current data for the last frame; never stored |
 | `d` | toggle demo mode: loops every screen and every animation with built-in sample data (the mockup data), no network needed. `d` again returns to the real screens |
 | `W` | erase saved WiFi and reboot into the setup portal (same as BOOT held 5 s) |
 | `t` | hardware test screens: ORIENTATION, then COLOR BARS, then off |
@@ -153,7 +155,7 @@ Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=3s heap=18
 - `src/gen/anims_gen.*` - GENERATED animations (touchdown, field_goal, takeaway x3 kind words, safety, bills_win)
   from `tools/mockups/render.py`: **rerun `python firmware/tools/gen_anims.py` after editing render.py** (needs
   Pillow). Per animation: a palette (<= 256 colors) plus frames of {duration, RLE of palette indices}; the decoder is
-  `src/render/anim.*`. About 49 KB of flash in total. Then rerun `gen_expected.py` and `pio test -e native`.
+  `src/render/anim.*`. About 53 KB of flash in total. Then rerun `gen_expected.py` and `pio test -e native`.
 - `src/render/` - portable renderer (no Arduino headers): `Frame`, text helpers, screens ported from `render.py`,
   animation decoder (`anim.*`)
 - `src/ota.*` - OTA task: nightly check, manifest, HTTPS download into the other slot with SHA-256, UPDATING progress, rollback gate (Arduino-only)

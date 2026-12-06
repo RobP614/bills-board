@@ -8,6 +8,9 @@
 //    replays the same event; a new id still plays.
 //  - Mock fixtures (`m <name>`) DO play, but never touch the persisted id (they dedupe on their own id).
 //  - A newer event arriving mid-animation is queued (at most one, the latest wins) and plays afterwards.
+//  - XP / 2PT events have the id "<TD play id>-pat" (ESPN appends the try to the TD play). If the board has not played
+//    "<TD play id>" (TD and try arrived in the same poll, or the board was off for the TD), the touchdown plays first
+//    (persisted as the TD id), then the PAT clip. A TD that is playing or already played: just the PAT clip.
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,13 +27,15 @@ class EventIdStore {
 };
 
 // event.type + optional event.kind -> animation. TAKEAWAY: kind INT -> "PICKED OFF", FUMBLE -> "FUMBLE",
-// missing/unknown kind -> generic "TAKEAWAY". AnimId::None for unknown types.
+// missing/unknown kind -> generic "TAKEAWAY". XP -> extra_point, 2PT -> two_point. AnimId::None for unknown types.
 AnimId animForEvent(const char *type, const char *kind);
-// Serial `a <type>`: td | fg | safety | int | fumble | take | win. AnimId::None if unknown.
+// Serial `a <type>`: td | xp | 2pt | fg | safety | int | fumble | take | win. AnimId::None if unknown.
 AnimId animForCommand(const char *arg);
 const Anim *animFor(AnimId id);   // nullptr for None
 // Word on the takeaway screen for a kind ("PICKED OFF" / "FUMBLE" / "TAKEAWAY").
 const char *takeawayWord(const char *kind);
+// "<td id>-pat" -> copies "<td id>" into `out` and returns true; false (out = "") for any other id.
+bool patTouchdownId(const char *id, char *out, size_t outSize);
 
 // Draws the dynamic last frame (not baked) from the current state: the live screen with the clock line for
 // touchdown (the new score; also during a red zone or a stoppage label), the final screen for bills_win. Falls back to the normal screen choice.
@@ -65,6 +70,7 @@ class EventPlayer {
   void stop() {
     anim_ = AnimId::None;
     queued_ = false;
+    queuedTdFirst_ = false;
   }
 
   // Call every loop: ends a finished animation and starts the queued one, if any.
@@ -79,6 +85,9 @@ class EventPlayer {
  private:
   void start(AnimId id, uint32_t nowMs);
   void startEvent(const char *id, AnimId anim, bool mock, uint32_t nowMs);
+  // Starts `anim` for `id`, or with tdFirst the touchdown for the PAT's TD id, queueing the PAT behind it.
+  void startChain(const char *id, AnimId anim, bool tdFirst, bool mock, uint32_t nowMs);
+  void queue(const char *id, AnimId anim, bool tdFirst, bool mock);
 
   EventIdStore *store_;
   char lastId_[28] = "";    // last REAL event id whose animation started (mirrors the store)
@@ -89,4 +98,5 @@ class EventPlayer {
   char queuedId_[28] = "";
   AnimId queuedAnim_ = AnimId::None;
   bool queuedMock_ = false;
+  bool queuedTdFirst_ = false;   // the queued PAT's touchdown has not played: play it first
 };

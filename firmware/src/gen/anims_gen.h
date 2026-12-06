@@ -9,7 +9,9 @@ extern const Anim ANIM_takeaway_fumble;
 extern const Anim ANIM_takeaway_generic;
 extern const Anim ANIM_safety;
 extern const Anim ANIM_bills_win;
+extern const Anim ANIM_extra_point;
+extern const Anim ANIM_two_point;
 
 // All animations, in AnimId order (src/model/event_player.h).
 extern const Anim *const ANIM_TABLE[];
-constexpr int ANIM_TABLE_COUNT = 7;
+constexpr int ANIM_TABLE_COUNT = 9;
