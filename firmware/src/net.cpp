@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "config.h"
+#include "model/wifi_recovery.h"
 #include "pins.h"
 
 static WiFiManager wm;
@@ -22,6 +23,7 @@ static uint32_t portalSuccessAt = 0;  // millis() when the portal flow got a con
 static uint32_t bootDownSince = 0;
 static uint32_t beginMs = 0;          // millis() at netBegin()
 static bool verified = false;         // saved network has connected at least once (wrong-password guard)
+static WifiRecovery recovery;         // outage timers: reconnect kicks + last-resort restart
 
 static const time_t PLAUSIBLE_EPOCH = 1735689600;   // 2025-01-01
 
@@ -144,19 +146,44 @@ void netLoop() {
     }
     Serial.printf("WiFi: connected to \"%s\" ip=%s rssi=%d\n", WiFi.SSID().c_str(),
                   WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    if (recovery.downForMs(now))
+      Serial.printf("WiFi: back after %us down (%u reconnect attempt(s))\n", (unsigned)(recovery.downForMs(now) / 1000),
+                    (unsigned)recovery.reconnects());
     if (!timeConfigured) {
       configTzTime(TZ_INFO, NTP_SERVER_1, NTP_SERVER_2);
       timeConfigured = true;
     }
   } else if (!up && connectedSince) {
     connectedSince = 0;
-    Serial.println("WiFi: connection lost (auto-reconnect is on)");
+    Serial.println("WiFi: connection lost (auto-reconnect is on; own reconnect after 30 s)");
   }
 
   // ---- wrong-password recovery: saved credentials that have NEVER connected, 3 min after boot
   if (!portalOpen && !verified && !up && now - beginMs >= UNVERIFIED_PORTAL_MS && netHasSavedCredentials()) {
     Serial.println("WiFi: saved network never connected (wrong password?): reopening the setup portal");
     startPortal();
+  }
+
+  // ---- outage recovery: auto-reconnect can give up for good when the AP disappears (router reboot), so while the
+  // saved network stays down: disconnect + begin every 30 s, restart after 15 min. Never while the portal is open
+  // (that includes the never-verified wrong-password portal above). Both calls return quickly (disconnect waits
+  // <= 100 ms, begin <= 1 s for the STA to start), far inside the loop task's 30 s watchdog, so no WdtBlocking: that
+  // is for the other tasks, which the loop task supervises.
+  const bool canAct = !up && !portalOpen && netHasSavedCredentials();
+  switch (recovery.update(now, up, canAct)) {
+    case WifiAction::Reconnect:
+      Serial.printf("WiFi: down %us, reconnect attempt %u (disconnect + begin)\n", (unsigned)(recovery.downForMs(now) / 1000),
+                    (unsigned)recovery.reconnects());
+      WiFi.disconnect();   // keeps the stored network
+      WiFi.begin();        // reconnect with the stored network
+      break;
+    case WifiAction::Restart:
+      Serial.printf("WiFi: down %u min after %u reconnect attempts: restarting\n",
+                    (unsigned)(recovery.downForMs(now) / 60000), (unsigned)recovery.reconnects());
+      delay(100);   // let the log line out
+      ESP.restart();
+      break;
+    case WifiAction::None: break;
   }
 
   // ---- captive portal (opened with no saved credentials, or for never-verified ones, see above)

@@ -29,7 +29,8 @@ hold **BOOT**, tap **RESET**, release **BOOT**, then run the upload again. Tap R
 
 Good to know:
 - The setup page only appears when the board has **no** saved WiFi. A router restart or a short outage
-  never opens it: the board keeps showing the last score and reconnects by itself.
+  never opens it: the board keeps showing the last score and reconnects by itself (it re-joins the network every
+  30 s while it is down, and restarts itself after 15 minutes down; serial shows each step as `WiFi: ...`).
 - After more than 2 minutes without internet the screen shows **NO INTERNET / RETRYING** and goes back to
   the game as soon as it is online again.
 - **Changing the WiFi network (or fixing a wrong password):** hold the **BOOT** button on the board for

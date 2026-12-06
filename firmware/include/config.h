@@ -74,6 +74,12 @@ constexpr int FINAL_UNTIL_HOUR = 6;               // final score is shown until 
 // ---- WiFi recovery ----
 // Saved credentials that have never connected (wrong password): reopen the portal after this long.
 constexpr uint32_t UNVERIFIED_PORTAL_MS = 3UL * 60 * 1000;
+// Saved network down (portal closed): the core's auto-reconnect can give up when the AP vanishes (router reboot).
+// After WIFI_RECONNECT_AFTER_MS down, disconnect + begin every WIFI_RECONNECT_EVERY_MS; after WIFI_RESTART_AFTER_MS
+// continuously down, restart the board (a software reset: not counted as a crash).
+constexpr uint32_t WIFI_RECONNECT_AFTER_MS = 30UL * 1000;
+constexpr uint32_t WIFI_RECONNECT_EVERY_MS = 30UL * 1000;
+constexpr uint32_t WIFI_RESTART_AFTER_MS = 15UL * 60 * 1000;
 
 // ---- OTA (Phase 5, SPEC section 7) ----
 constexpr int OTA_HOUR = 3;                       // nightly check from 03:00 Eastern ...

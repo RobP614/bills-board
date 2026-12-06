@@ -145,6 +145,10 @@ each channel by 0.35; abbreviations stay full-brightness white), which keeps the
 ## 7. Firmware behavior
 - **Library:** ESP32-HUB75-MatrixPanel-DMA (supports ESP32-S3; double-buffer for flicker-free animation).
 - **WiFi:** WiFiManager captive portal, SSID `BILLS-BOARD`, shows wifi_setup screen. Hold **BOOT 5 s** → clear WiFi + reboot to portal.
+  Outage recovery (saved network, portal closed): the core's auto-reconnect can give up when the router disappears, so
+  after 30 s down the board does `WiFi.disconnect()` + `WiFi.begin()` every 30 s, and after 15 min continuously down it
+  restarts (a software reset, not counted as a crash; a pending-verify OTA image is rolled back by it, as the 20 min gate
+  would have done anyway). Saved credentials that never connected still reopen the portal after 3 min.
 - **Time:** NTP, TZ `EST5EDT,M3.2.0,M11.1.0`; fallback to relay `ts`.
 - **Brightness:** `BRIGHTNESS_CAP` = 90 (of 255, **provisional**: Waveshare's demo value, to be replaced by the value measured
   with a USB meter so worst-case full-white stays < 2.5 A). **Day = the cap (90)** (owner decision: the old "40%" would sit well
@@ -152,7 +156,8 @@ each channel by 0.35; abbreviations stay full-brightness white), which keeps the
   `in` (a live game) the day value is used even at night. Changes fade over ~2 s. Never above the cap. If the clock is not
   known yet the day value is used. Serial `+` / `-` pauses automatic dimming until `x`.
 - **Polling:** obey `poll` (5 s while a game is `in`, SPEC §4 poll schedule); 5 s HTTP timeout; exponential backoff on
-  errors; keep last good data.
+  errors (10, 20, 40 s, capped at 60 s); keep last good data. When WiFi comes back after an outage the failure count is
+  reset and the board polls at once.
 - **OTA:** nightly at 03:00 Eastern + a random 0-45 min (once per night; failed checks retry every 10 min until
   04:30 ET, then give up for the night): fetch the manifest, and only if `version` is newer (SemVer), `sha256` is 64 hex and `url` is https, force a `/bills` poll and, only if it succeeded
   (HTTP 200 + parsed) in that same cycle, download over HTTPS (core CA bundle, following the GitHub CDN redirect), stream into the other OTA slot while computing

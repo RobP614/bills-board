@@ -20,6 +20,7 @@
 #include "model/ota_policy.h"
 #include "model/semver.h"
 #include "model/soak_stats.h"
+#include "model/wifi_recovery.h"
 #include "render/anim.h"
 #include "render/frame.h"
 #include "render/screens.h"
@@ -2144,6 +2145,95 @@ static void test_soak_stats() {
 }
 
 
+// ------------------------------------------------------------------ WiFi outage recovery
+static void test_wifi_recovery_reconnect_schedule() {
+  WifiRecovery r;
+  const uint32_t t0 = 50000;
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t0 - 1000, true, true));   // up: nothing
+  TEST_ASSERT_EQUAL_UINT32(0, r.downForMs(t0));
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t0, false, true));         // outage starts
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t0 + WIFI_RECONNECT_AFTER_MS - 1, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::Reconnect, r.update(t0 + WIFI_RECONNECT_AFTER_MS, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t0 + WIFI_RECONNECT_AFTER_MS + 1, false, true));   // once, not every loop
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t0 + WIFI_RECONNECT_AFTER_MS + WIFI_RECONNECT_EVERY_MS - 1, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::Reconnect, r.update(t0 + WIFI_RECONNECT_AFTER_MS + WIFI_RECONNECT_EVERY_MS, false, true));
+  TEST_ASSERT_EQUAL_UINT32(2, r.reconnects());
+  TEST_ASSERT_EQUAL_UINT32(WIFI_RECONNECT_AFTER_MS + WIFI_RECONNECT_EVERY_MS, r.downForMs(t0 + WIFI_RECONNECT_AFTER_MS + WIFI_RECONNECT_EVERY_MS));
+}
+
+static void test_wifi_recovery_restart_after_15_min() {
+  TEST_ASSERT_EQUAL_UINT32(15UL * 60 * 1000, WIFI_RESTART_AFTER_MS);
+  TEST_ASSERT_EQUAL_UINT32(30000, WIFI_RECONNECT_AFTER_MS);
+  TEST_ASSERT_EQUAL_UINT32(30000, WIFI_RECONNECT_EVERY_MS);
+  WifiRecovery r;
+  const uint32_t t0 = 1000;
+  int reconnects = 0;
+  for (uint32_t t = t0; t < t0 + WIFI_RESTART_AFTER_MS; t += 100) {   // a loop every 100 ms
+    const WifiAction a = r.update(t, false, true);
+    TEST_ASSERT_TRUE(a != WifiAction::Restart);
+    if (a == WifiAction::Reconnect) reconnects++;
+  }
+  TEST_ASSERT_EQUAL(29, reconnects);   // at 30 s, 60 s ... 870 s
+  TEST_ASSERT_EQUAL(WifiAction::Restart, r.update(t0 + WIFI_RESTART_AFTER_MS, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::Restart, r.update(t0 + WIFI_RESTART_AFTER_MS + 5, false, true));   // until it happens
+}
+
+static void test_wifi_recovery_reconnect_clears_the_outage() {
+  WifiRecovery r;
+  r.update(1000, false, true);
+  TEST_ASSERT_EQUAL(WifiAction::Reconnect, r.update(1000 + WIFI_RECONNECT_AFTER_MS, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(10UL * 60 * 1000, true, true));   // back up after ~10 min
+  TEST_ASSERT_EQUAL_UINT32(0, r.downForMs(10UL * 60 * 1000));
+  TEST_ASSERT_EQUAL_UINT32(0, r.reconnects());
+  // a new outage starts its own timers: no restart 15 min after the FIRST outage began
+  const uint32_t t1 = 11UL * 60 * 1000;
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t1, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::Reconnect, r.update(t1 + WIFI_RECONNECT_AFTER_MS, false, true));
+  TEST_ASSERT_TRUE(r.update(1000 + WIFI_RESTART_AFTER_MS, false, true) != WifiAction::Restart);
+  TEST_ASSERT_TRUE(r.update(t1 + WIFI_RESTART_AFTER_MS - 1, false, true) != WifiAction::Restart);
+  TEST_ASSERT_EQUAL(WifiAction::Restart, r.update(t1 + WIFI_RESTART_AFTER_MS, false, true));
+}
+
+static void test_wifi_recovery_idle_while_portal_or_no_credentials() {
+  WifiRecovery r;
+  // portal open / no saved network: never act, however long the link is down
+  for (uint32_t t = 0; t <= 2 * WIFI_RESTART_AFTER_MS; t += 1000) TEST_ASSERT_EQUAL(WifiAction::None, r.update(t, false, false));
+  TEST_ASSERT_EQUAL_UINT32(0, r.downForMs(2 * WIFI_RESTART_AFTER_MS));
+  // canAct again: the outage timer starts fresh
+  const uint32_t t0 = 2 * WIFI_RESTART_AFTER_MS + 1000;
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t0, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t0 + WIFI_RECONNECT_AFTER_MS - 1, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::Reconnect, r.update(t0 + WIFI_RECONNECT_AFTER_MS, false, true));
+  // the portal opening mid-outage stops it (wrong-password portal at 3 min)
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t0 + WIFI_RESTART_AFTER_MS, false, false));
+}
+
+static void test_wifi_recovery_millis_wrap() {
+  WifiRecovery r;
+  const uint32_t t0 = 0xFFFFFFFFu - 10000;   // millis() wraps ~10 s into the outage
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t0, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::None, r.update(t0 + 20000, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::Reconnect, r.update(t0 + WIFI_RECONNECT_AFTER_MS, false, true));
+  TEST_ASSERT_EQUAL_UINT32(WIFI_RECONNECT_AFTER_MS, r.downForMs(t0 + WIFI_RECONNECT_AFTER_MS));
+  TEST_ASSERT_EQUAL(WifiAction::Restart, r.update(t0 + WIFI_RESTART_AFTER_MS, false, true));
+  // an outage that starts at millis() == 0 is still tracked (0 is the "no outage" marker, so it counts from 1 ms)
+  WifiRecovery z;
+  TEST_ASSERT_EQUAL(WifiAction::None, z.update(0, false, true));
+  TEST_ASSERT_EQUAL(WifiAction::Reconnect, z.update(WIFI_RECONNECT_AFTER_MS + 1, false, true));
+}
+
+static void test_rising_edge() {
+  RisingEdge e;
+  TEST_ASSERT_FALSE(e.update(false));
+  TEST_ASSERT_TRUE(e.update(true));    // link came up
+  TEST_ASSERT_FALSE(e.update(true));
+  TEST_ASSERT_FALSE(e.update(false));  // went down
+  TEST_ASSERT_TRUE(e.update(true));    // came back
+  RisingEdge first;
+  TEST_ASSERT_TRUE(first.update(true));   // up on the very first check counts
+}
+
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_live);
@@ -2221,5 +2311,11 @@ int main() {
   RUN_TEST(test_crash_keeps_only_the_newest_crashes);
   RUN_TEST(test_block_guard);
   RUN_TEST(test_soak_stats);
+  RUN_TEST(test_wifi_recovery_reconnect_schedule);
+  RUN_TEST(test_wifi_recovery_restart_after_15_min);
+  RUN_TEST(test_wifi_recovery_reconnect_clears_the_outage);
+  RUN_TEST(test_wifi_recovery_idle_while_portal_or_no_credentials);
+  RUN_TEST(test_wifi_recovery_millis_wrap);
+  RUN_TEST(test_rising_edge);
   return UNITY_END();
 }

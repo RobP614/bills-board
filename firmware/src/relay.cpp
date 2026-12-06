@@ -8,6 +8,7 @@
 #include "config.h"
 #include "net.h"
 #include "model/ota_policy.h"
+#include "model/wifi_recovery.h"
 #include "ota.h"
 #include "watchdog.h"
 
@@ -15,6 +16,7 @@ static SemaphoreHandle_t mtx = nullptr;
 static BillsState latest;           // guarded by mtx
 static RelayStatus status;          // guarded by mtx
 static uint32_t nextPollAt = 0;     // task-private
+static RisingEdge linkUp;           // task-private: WiFi link came (back) up
 static bool mockActive = false;     // guarded by mtx
 
 enum class Cmd : uint8_t { None, Force, Mock, List, Live };
@@ -167,7 +169,19 @@ static void pollTask(void *) {
       Lock l;
       status.nextPollInMs = (int32_t)(nextPollAt - now) > 0 ? nextPollAt - now : 0;
     }
-    if (!netConnected()) continue;
+    const bool connected = netConnected();
+    if (linkUp.update(connected)) {
+      // Back online: forget the outage's failures (and its backoff) and poll as soon as the gate below allows.
+      int had;
+      {
+        Lock l;
+        had = status.fails;
+        status.fails = 0;
+      }
+      nextPollAt = now;
+      if (had) Serial.printf("poll: WiFi back up, cleared %d failure(s), polling now\n", had);
+    }
+    if (!connected) continue;
     // Give NTP a few seconds first: certificate checks need a sane clock.
     if (!netNtpSynced() && netConnectedForMs() < 10000) continue;
 
