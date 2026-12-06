@@ -43,7 +43,7 @@ during real games; hand-edit copies for the rest.
   "poss": "BUF",              // BUF | OPP | null
   "dd": "1ST & 10",           // uppercase, ≤10 chars, "" if none
   "spot": "NE 12",            // ≤6 chars
-  "redzone": true,            // true only when BUF has ball inside opp 20
+  "redzone": true,            // true only when BUF has ball inside opp 20 (see red zone note below)
   "event": { "id": "401772…", "type": "TD" },  // TD|FG|SAFETY|TAKEAWAY|WIN|null
                               // TAKEAWAY also has optional "kind": "INT" | "FUMBLE" (omitted on other types)
   "next": { "day": "SUN 12/6", "time": "4:25 PM", "opp": "AT PATRIOTS",
@@ -62,6 +62,14 @@ after a reboot.
   `kind`: `"INT"` for interception play types, `"FUMBLE"` for fumble recoveries/returns (additive field, owner
   approved). Boards must tolerate `kind` missing (older relay) and then use the generic wording "TAKEAWAY".
 - `WIN`: state `post` and BUF score > opp score (id = game id + "-final").
+
+**Red zone (stateless):** `situation.isRedZone` and BUF possession, unless the drive is already over: ESPN keeps
+`isRedZone`/`possession` until the next possession is logged. Over = `situation.lastPlay` is a scoring play
+(`scoringPlay`, or `scoreValue` > 0 on the scoreboard shape), a TD / FG try (good, missed, blocked) / extra point /
+two-point / safety, kickoff, punt, interception, opponent fumble recovery, turnover on downs, or any play whose
+`start.team.id` differs from `end.team.id`. When `lastPlay` is administrative (a TV timeout follows nearly every
+score; also timeouts, two-minute warning, end of quarter/half) the latest non-administrative play in the summary is
+used instead; without a summary the plain `isRedZone` rule applies.
 
 **Poll schedule:** `in` → 10 s; game day `pre` within 3 h → 60 s; `pre` otherwise → 15 min;
 `post` → 15 min; `none` → 6 h.

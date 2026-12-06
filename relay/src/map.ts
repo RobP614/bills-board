@@ -19,6 +19,14 @@ const NO_WALLCLOCK_TAIL = 6;
 const POLL = { in: 10, preSoon: 60, pre: 900, post: 900, none: 21600 } as const;
 
 const TAKEAWAY_RE = /interception|fumble recovery \(opponent\)|opp fumble recovery|fumble return/i;
+/**
+ * Play types after which a Bills red-zone trip is over (score, FG try, kick, turnover) even though ESPN
+ * keeps situation.isRedZone / possession until the next possession is logged.
+ */
+const DRIVE_OVER_RE =
+  /touchdown|field goal|extra point|two[- ]?point|2[- ]?pt|safety|kickoff|punt|interception|fumble recovery \(opponent\)|opp fumble recovery|fumble return|turnover on downs/i;
+/** Administrative plays that say nothing about the drive (TV timeouts follow nearly every score). */
+const ADMIN_PLAY_RE = /timeout|two-minute warning|end period|end of quarter|end quarter|end of half/i;
 
 // ---------------------------------------------------------------------------------------------
 // Small guarded readers
@@ -307,6 +315,7 @@ interface PlayRef {
   typeText: string;
   startTeam: string;
   endTeam: string;
+  scoring: boolean;
 }
 
 function flattenPlays(summary: Json, gameId: string): PlayRef[] {
@@ -323,6 +332,7 @@ function flattenPlays(summary: Json, gameId: string): PlayRef[] {
         typeText: str(p?.type?.text),
         startTeam: str(p?.start?.team?.id),
         endTeam: str(p?.end?.team?.id),
+        scoring: p?.scoringPlay === true,
       });
     }
   }
@@ -396,6 +406,53 @@ function eventFromLastPlay(situation: Json, bufId: string): EventOut | null {
   const end = str(lp?.end?.team?.id);
   if (start && start !== bufId && end === bufId && TAKEAWAY_RE.test(typeText)) return { id, type: "TAKEAWAY", kind: takeawayKind(typeText) };
   return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Red zone
+
+interface DrivePlay {
+  typeText: string;
+  text: string;
+  scoring: boolean;
+  startTeam: string;
+  endTeam: string;
+}
+
+function drivePlayFromLastPlay(lp: Json): DrivePlay | null {
+  if (!lp || typeof lp !== "object" || Array.isArray(lp)) return null;
+  return {
+    typeText: str(lp.type?.text),
+    text: str(lp.text),
+    // Scoreboard lastPlay has scoreValue (no scoringPlay); summary plays have scoringPlay.
+    scoring: lp.scoringPlay === true || num(lp.scoreValue) > 0,
+    startTeam: str(lp.start?.team?.id),
+    endTeam: str(lp.end?.team?.id),
+  };
+}
+
+/**
+ * The play that tells whether the drive is still going: situation.lastPlay, or, when that is an
+ * administrative play (TV timeout, two-minute warning, end of quarter), the latest non-administrative
+ * play in the summary. Null if unknown.
+ */
+function lastDrivePlay(situation: Json, summary: Json, gameId: string): DrivePlay | null {
+  const lp = drivePlayFromLastPlay(situation?.lastPlay);
+  if (!lp || !ADMIN_PLAY_RE.test(lp.typeText)) return lp;
+  if (!summaryUsable(summary)) return null;
+  const plays = flattenPlays(summary, gameId)
+    .filter((p) => !ADMIN_PLAY_RE.test(p.typeText))
+    .sort((a, b) => a.seq - b.seq);
+  const p = plays[plays.length - 1];
+  return p ? { typeText: p.typeText, text: "", scoring: p.scoring, startTeam: p.startTeam, endTeam: p.endTeam } : null;
+}
+
+/** The drive behind a (possibly stale) isRedZone is over: score, FG try, kick, turnover or possession change. */
+function driveOver(p: DrivePlay | null): boolean {
+  if (!p) return false;
+  if (p.scoring || DRIVE_OVER_RE.test(p.typeText) || /turnover on downs/i.test(p.text)) return true;
+  // Turnover on downs has no play type of its own: the offense at the snap differs from the team with the ball after.
+  return !!p.startTeam && !!p.endTeam && p.startTeam !== p.endTeam;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -479,7 +536,8 @@ export function buildBills(inputs: BillsInputs, nowMs: number): BillsResponse {
     out.poss = poss && poss === bufId ? "BUF" : poss && poss === oppId ? "OPP" : null;
     out.dd = str(situation.shortDownDistanceText).toUpperCase().slice(0, 10);
     out.spot = str(situation.possessionText).toUpperCase().slice(0, 6);
-    out.redzone = situation.isRedZone === true && out.poss === "BUF";
+    out.redzone =
+      situation.isRedZone === true && out.poss === "BUF" && !driveOver(lastDrivePlay(situation, summary, gameId));
   }
 
   // Next game

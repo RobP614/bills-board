@@ -46,3 +46,7 @@ Real captures in this folder (`*-raw.json`, unmodified):
 13. **Halftime**: check `status.type.name == "STATUS_HALFTIME"` or `shortDetail` matching `/half/i`.
     Not observed live yet.
 14. **Bye week**: the scoreboard simply has no BUF event (teams on bye are in `week.teamsOnBye`).
+15. **Stale red zone:** `situation.isRedZone` / `possession` stay as they were until the next possession is logged,
+    so they are still "BUF in the red zone" right after a Bills TD / FG. An `Official Timeout` play (start/end team =
+    the scoring team) follows nearly every score before the kickoff. Turnover on downs has no play type: it is a
+    normal play (`Rush`, `Pass Incompletion`) whose `start.team.id` (offense) differs from `end.team.id`.

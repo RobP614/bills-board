@@ -339,3 +339,120 @@ describe("real ESPN summaries (BUF @ HOU 401872660)", () => {
     expectValidContract(at(summaryLive, "401873096", "2026-12-04T03:30:00Z"));
   });
 });
+
+describe("red zone ends with the drive (real plays as situation.lastPlay)", () => {
+  // ESPN keeps situation.isRedZone / possession until the next possession is logged, so a stale
+  // isRedZone=true + poss BUF is common right after a Bills score, missed FG, punt or turnover.
+  // Base: the redzone case (BUF id 2 at NE id 17, isRedZone true). lastPlay = a real play from a summary
+  // capture, reshaped like the scoreboard's lastPlay; team ids remapped so BUF = "2" and the opponent = "17".
+  const plays = (summary: Json): Json[] =>
+    [...summary.drives.previous, ...arr(summary.drives.current)].flatMap((d: Json) => d.plays);
+  function arr(v: unknown): Json[] {
+    return Array.isArray(v) ? v : v ? [v] : [];
+  }
+  const realPlay = (summary: Json, id: string, remap: Record<string, string> = {}): Json => {
+    const p = plays(summary).find((x: Json) => x.id === id);
+    if (!p) throw new Error(`play ${id} not in fixture`);
+    const team = (t: string) => ({ id: remap[t] ?? t });
+    const start = String(p.start.team.id);
+    const end = String(p.end.team.id);
+    return {
+      id: p.id,
+      type: structuredClone(p.type),
+      text: p.text,
+      scoringPlay: p.scoringPlay,
+      team: team(start),
+      start: { yardLine: p.start.yardLine, team: team(start) },
+      end: { yardLine: p.end.yardLine, team: team(end) },
+    };
+  };
+  const HOU = { "34": "17" };
+  const KC_IS_BUF = { "12": "2", "14": "17" };
+  const withLastPlay = (lp: unknown, summary?: Json) => {
+    const c = caseByName("redzone");
+    const sit = c.scoreboard.events[0].competitions[0].situation;
+    sit.isRedZone = true;
+    sit.possession = "2";
+    if (lp === undefined) delete sit.lastPlay;
+    else sit.lastPlay = lp;
+    if (summary !== undefined) c.summary = summary;
+    return run(c).redzone;
+  };
+
+  it("base case is a red zone (Bills Pass Reception, BUF ball)", () => {
+    expect(run(caseByName("redzone")).redzone).toBe(true);
+  });
+
+  describe("drive over -> redzone false", () => {
+    const over: Array<[string, () => Json]> = [
+      ["Bills Field Goal Good (401872971|2261)", () => realPlay(summaryNeBuf, "4018729712261")],
+      ["Bills Rushing Touchdown (401872971|967)", () => realPlay(summaryNeBuf, "401872971967")],
+      ["Bills Passing Touchdown (401872971|4030)", () => realPlay(summaryNeBuf, "4018729714030")],
+      ["Field Goal Missed (401873096|3058, KC as BUF)", () => realPlay(summaryLive, "4018730963058", KC_IS_BUF)],
+      ["Bills kickoff after a score (401872971|1005)", () => realPlay(summaryNeBuf, "4018729711005")],
+      ["Bills punt (401872971|143)", () => realPlay(summaryNeBuf, "401872971143")],
+      ["Bills pass intercepted (401872971|4424)", () => realPlay(summaryNeBuf, "4018729714424")],
+      ["Bills fumble lost, Fumble Recovery (Opponent) (401872971|2179)", () => realPlay(summaryNeBuf, "4018729712179")],
+      ["turnover on downs, Rush 2 -> opp (401872660|206)", () => realPlay(summaryHou, "401872660206", HOU)],
+      ["Blocked Field Goal (type text only)", () => ({ ...realPlay(summaryNeBuf, "4018729712261"), type: { text: "Blocked Field Goal" }, scoringPlay: false })],
+      ["extra point (type text only)", () => ({ ...realPlay(summaryNeBuf, "40187297163"), type: { text: "Extra Point Good" } })],
+      ["two-point conversion (type text only)", () => ({ ...realPlay(summaryNeBuf, "40187297163"), type: { text: "Two-Point Pass" } })],
+      ["scoringPlay true with an unknown type text", () => ({ ...realPlay(summaryNeBuf, "40187297163"), type: { text: "Weird" }, scoringPlay: true })],
+      ["scoreboard shape: scoreValue 3, no scoringPlay field", () => {
+        const lp = realPlay(summaryNeBuf, "4018729712261");
+        delete lp.scoringPlay;
+        lp.type = { id: "0", text: "?" };
+        return { ...lp, scoreValue: 3 };
+      }],
+      ["turnover on downs named only in the play text", () => ({ ...realPlay(summaryNeBuf, "40187297163"), text: "J.Allen sacked. TURNOVER ON DOWNS." })],
+    ];
+    for (const [name, lp] of over) it(name, () => expect(withLastPlay(lp())).toBe(false));
+  });
+
+  describe("drive continues -> redzone stays true", () => {
+    const cont: Array<[string, () => unknown]> = [
+      ["Bills Rush (401872971|63)", () => realPlay(summaryNeBuf, "40187297163")],
+      ["Bills Pass Incompletion (401872971|120)", () => realPlay(summaryNeBuf, "401872971120")],
+      ["Bills sacked (401872971|560)", () => realPlay(summaryNeBuf, "401872971560")],
+      ["Penalty, BUF keeps the ball (401872971|792)", () => realPlay(summaryNeBuf, "401872971792")],
+      ["Fumble Recovery (Own) (401872971|645)", () => realPlay(summaryNeBuf, "401872971645")],
+      ["real scoreboard lastPlay (End Period, KC as BUF)", () => {
+        const lp = structuredClone((espnScoreboard as Json).events[0].competitions[0].situation.lastPlay);
+        lp.team.id = lp.start.team.id = lp.end.team.id = "2";
+        return lp;
+      }],
+      ["lastPlay absent", () => undefined],
+      ["lastPlay null", () => null],
+      ["lastPlay junk", () => ({ type: 5, start: "x", end: { team: null }, scoreValue: "n/a" })],
+    ];
+    for (const [name, lp] of cont) it(name, () => expect(withLastPlay(lp())).toBe(true));
+  });
+
+  describe("administrative lastPlay (TV timeout after a score): look back in the summary", () => {
+    // Real sequence NE-BUF: Bills Rushing TD 401872971967, then Official Timeout 401872971998 (BUF -> BUF).
+    const summaryUpTo = (full: Json, id: string): Json => {
+      const s = structuredClone(full) as Json;
+      const lastSeq = Number(plays(s).find((p: Json) => p.id === id).sequenceNumber);
+      for (const d of s.drives.previous) d.plays = d.plays.filter((p: Json) => Number(p.sequenceNumber) <= lastSeq);
+      s.drives.previous = s.drives.previous.filter((d: Json) => d.plays.length);
+      delete s.drives.current;
+      return s;
+    };
+
+    it("Official Timeout after a Bills TD -> false (summary shows the TD)", () => {
+      expect(withLastPlay(realPlay(summaryNeBuf, "401872971998"), summaryUpTo(summaryNeBuf, "401872971998"))).toBe(false);
+    });
+
+    it("Official Timeout after a Bills FG (401872660|462) -> false", () => {
+      expect(withLastPlay(realPlay(summaryHou, "401872660462", HOU), summaryUpTo(summaryHou, "401872660462"))).toBe(false);
+    });
+
+    it("Bills timeout during the drive (401872971|723 after a Bills play) -> stays true", () => {
+      expect(withLastPlay(realPlay(summaryNeBuf, "401872971723"), summaryUpTo(summaryNeBuf, "401872971723"))).toBe(true);
+    });
+
+    it("Official Timeout without a usable summary -> falls back to isRedZone (true)", () => {
+      expect(withLastPlay(realPlay(summaryNeBuf, "401872971998"), null)).toBe(true);
+    });
+  });
+});
