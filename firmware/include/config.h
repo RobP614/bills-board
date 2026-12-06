@@ -53,7 +53,7 @@ constexpr const char *NTP_SERVER_2 = "time.nist.gov";
 
 constexpr uint32_t HTTP_TIMEOUT_MS = 5000;
 constexpr uint32_t BACKOFF_MIN_S = 10;       // poll errors: 10, 20, 40 ... s
-constexpr uint32_t BACKOFF_MAX_S = 300;
+constexpr uint32_t BACKOFF_MAX_S = 60;        // ... capped at 1 min, so a recovered network is noticed quickly
 constexpr uint32_t OFFLINE_SCREEN_MS = 2UL * 60 * 1000;   // show no_wifi after this long offline
 constexpr uint32_t BOOT_HOLD_MS = 5000;      // hold BOOT this long: erase WiFi + reboot into the portal
 constexpr uint32_t LIVE_CLOCK_MS = 4000;     // live screen: clock line, then ...

@@ -1502,12 +1502,15 @@ static void test_ota_attempt_counter() {
 }
 
 static void test_poll_backoff_cap_when_pending_verify() {
-  // normal: 10, 20, 40, 80, 160, 300 (capped)
+  // normal: 10, 20, 40, then capped at 60 s so a recovered network is noticed within a minute
+  TEST_ASSERT_EQUAL_UINT32(60, BACKOFF_MAX_S);
   TEST_ASSERT_EQUAL_UINT32(10, pollBackoffSeconds(1, false));
   TEST_ASSERT_EQUAL_UINT32(20, pollBackoffSeconds(2, false));
-  TEST_ASSERT_EQUAL_UINT32(80, pollBackoffSeconds(4, false));
-  TEST_ASSERT_EQUAL_UINT32(300, pollBackoffSeconds(6, false));
-  TEST_ASSERT_EQUAL_UINT32(300, pollBackoffSeconds(50, false));
+  TEST_ASSERT_EQUAL_UINT32(40, pollBackoffSeconds(3, false));
+  TEST_ASSERT_EQUAL_UINT32(60, pollBackoffSeconds(4, false));
+  TEST_ASSERT_EQUAL_UINT32(60, pollBackoffSeconds(6, false));
+  TEST_ASSERT_EQUAL_UINT32(60, pollBackoffSeconds(50, false));
+  TEST_ASSERT_EQUAL_UINT32(60, pollBackoffSeconds(1000000, false));   // no shift overflow
   // pending verify: never above 60 s, small values unchanged
   TEST_ASSERT_EQUAL_UINT32(10, pollBackoffSeconds(1, true));
   TEST_ASSERT_EQUAL_UINT32(40, pollBackoffSeconds(3, true));
