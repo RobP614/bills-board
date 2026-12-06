@@ -59,6 +59,7 @@ bool parseBills(const char *json, size_t len, BillsState &out) {
   copyStr(s.dd, sizeof s.dd, root["dd"] | "");
   copyStr(s.spot, sizeof s.spot, root["spot"] | "");
   s.redzone = root["redzone"] | false;
+  s.brk = parseBrk(root["brk"] | (const char *)nullptr);
 
   copyStr(s.eventId, sizeof s.eventId, root["event"]["id"] | "");
   copyStr(s.eventType, sizeof s.eventType, root["event"]["type"] | "");
@@ -108,6 +109,31 @@ void downLineText(const char *dd, char *out, size_t outSize, int maxWidth) {
     if (a) memmove(a + 1, a + 5, strlen(a + 5) + 1);   // " AND " -> " "
   }
   copyStr(out, outSize, buf);
+}
+
+Brk parseBrk(const char *v) {
+  if (!v) return Brk::None;
+  if (!strcmp(v, "tv")) return Brk::Tv;
+  if (!strcmp(v, "to_buf")) return Brk::ToBuf;
+  if (!strcmp(v, "to_opp")) return Brk::ToOpp;
+  if (!strcmp(v, "2min")) return Brk::TwoMin;
+  if (!strcmp(v, "end1")) return Brk::End1;
+  if (!strcmp(v, "end3")) return Brk::End3;
+  if (!strcmp(v, "end4")) return Brk::End4;
+  return Brk::None;
+}
+
+const char *breakLabel(Brk b) {
+  switch (b) {
+    case Brk::Tv: return "TV BREAK";
+    case Brk::ToBuf:
+    case Brk::ToOpp: return "TIMEOUT";
+    case Brk::TwoMin: return "2 MIN WARN";
+    case Brk::End1: return "END 1ST";
+    case Brk::End3: return "END 3RD";
+    case Brk::End4: return "END 4TH";
+    default: return "";
+  }
 }
 
 int clampPollSeconds(int poll) { return poll < 3 ? 3 : (poll > 21600 ? 21600 : poll); }   // 3 s = live poll

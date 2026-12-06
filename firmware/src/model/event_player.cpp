@@ -45,7 +45,8 @@ const char *takeawayWord(const char *kind) {
 
 void renderAnimTail(Frame &f, AnimTail tail, const BillsState &s, const SelectInput &in) {
   const ScreenKind k = chooseScreen(s, in);
-  if (tail == AnimTail::Live && (k == ScreenKind::Live || k == ScreenKind::LiveDown || k == ScreenKind::LiveRedZone)) {
+  if (tail == AnimTail::Live && (k == ScreenKind::Live || k == ScreenKind::LiveDown || k == ScreenKind::LiveRedZone ||
+                                 k == ScreenKind::LiveBreak)) {
     screenLive(f, s, false);   // render.py: the clock line, rails if red zone
   } else if (tail == AnimTail::Final && s.valid && s.state == GameState::Post) {
     screenFinal(f, s);

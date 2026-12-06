@@ -135,9 +135,9 @@ static void printStatus() {
   const RelayStatus st = relayStatus();
   char net[200];
   netDescribe(net, sizeof net);
-  Serial.printf("state=%s q=%s %d-%d poll=%ds stale=%d\n", have ? gameStateName(s.state) : "(none yet)",
+  Serial.printf("state=%s q=%s %d-%d poll=%ds stale=%d brk=%s\n", have ? gameStateName(s.state) : "(none yet)",
                 have ? s.q : "", have ? s.bufScore : 0, have ? s.oppScore : 0, have ? s.poll : 0,
-                have ? (int)s.stale : 0);
+                have ? (int)s.stale : 0, have && s.brk != Brk::None ? breakLabel(s.brk) : "-");
   Serial.printf("%s\n", net);
   Serial.printf("safe mode=%s brightness=%u%s\n", healthSafeMode() ? "ACTIVE" : "off", currentBrightness(),
                 manualBrightness ? " (manual, x resumes auto)" : "");

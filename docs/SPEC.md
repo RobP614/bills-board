@@ -130,6 +130,7 @@ Fonts are in `tools/mockups/font_big.py`: **B8** 5x8 text (I is 4 wide, M/W 7, N
 | Screen | When | File |
 |---|---|---|
 | Live | state `in`; status line alternates clock (~4 s) / down line (~2 s) | live.png (clock) / live_down.png (down) |
+| Stoppage label | `in` + `brk` (not red zone): the status line alternates the clock line (4 s) with a label (3 s) instead of the down line: "TV BREAK" white on a DGRAY bar (`tv`), "TIMEOUT" white on the calling team's header color at 35% (`to_buf` Bills blue, `to_opp` the relay's opponent color, like the header bar), "2 MIN WARN" yellow (`2min`), "END 1ST" / "END 3RD" / "END 4TH" yellow (`end1`/`end3`/`end4`), no bar for the yellow ones. Priority in a live game: halftime > stale clock (section 7) > red zone > stoppage label > clock / down. Missing or unknown `brk` = no label | live_brk_tv.png, live_brk_to_buf.png, live_brk_to_opp.png, live_brk_2min.png, live_brk_endq.png; live_brk_*_cycle.gif (clock / label timing) |
 | Red zone | `in` + redzone: 2-px red rails x0-1 / x62-63 over the score band; bottom alternates "RED ZONE" (white on red bar y23-31, 0.7 s) with the down line "1ST AND 10" (1.3 s) | redzone.gif |
 | Halftime | q = HALF: header + scores, "HALFTIME" yellow on the status line (no clock) | halftime.png |
 | Final win / loss | `post` until 6 AM next day: header (timeouts dark), scores (loser's score gray), status "W 10-3" green / "L 9-4" gray (record). "FINAL" is implied by W/L (no room to alternate in a still) | final_win.png / final_loss.png |
@@ -152,7 +153,7 @@ team color (see section 6) with full-brightness white B8 abbreviations; timeouts
 left, dark = used) at x23/26/29 (BUF) and x55/58/61 (opp), y4. Scores B12 y11-22 centered at x16 / x48.
 Football (6x4, brown with white lace) beside the possessing team's score at x2 (BUF) or x56 (opp), y15.
 Status line B8 y24-31: quarter (yellow, left) + clock (white, right) for ~4 s, then down line
-("2ND AND 7", amber, centered) for ~2 s. The spot (e.g. "NE 34") is no longer shown on the live screen.
+("2ND AND 7", amber, centered) for ~2 s; during a stoppage (`brk`) the label (y23-31, see the table) for 3 s instead. The spot (e.g. "NE 34") is no longer shown on the live screen.
 
 **Animations** (play once, then return to the current screen; frame lists and timings in `render.py`):
 `touchdown.gif` (~4 s: stripes, TOUCH/DOWN! flashing blue/red, +6, ends on live with new score),

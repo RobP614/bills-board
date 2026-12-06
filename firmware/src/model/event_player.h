@@ -33,7 +33,7 @@ const Anim *animFor(AnimId id);   // nullptr for None
 const char *takeawayWord(const char *kind);
 
 // Draws the dynamic last frame (not baked) from the current state: the live screen with the clock line for
-// touchdown (the new score), the final screen for bills_win. Falls back to the normal screen choice.
+// touchdown (the new score; also during a red zone or a stoppage label), the final screen for bills_win. Falls back to the normal screen choice.
 void renderAnimTail(Frame &f, AnimTail tail, const BillsState &s, const SelectInput &in);
 
 enum class EventDecision : uint8_t { Ignored, Started, Queued };

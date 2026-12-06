@@ -776,6 +776,12 @@ static void test_dynamic_tail_matches_gif_last_frames() {
   assertFrameEquals(EXPECTED_final_win, f, "bills_win tail is final_win");
 }
 
+static BillsState tdStateForBreak() {
+  BillsState s = tdState();
+  s.brk = Brk::Tv;
+  return s;
+}
+
 // ------------------------------------------------------------------ red zone
 static BillsState redzoneState() {
   BillsState s = mockState();
@@ -845,6 +851,167 @@ static void test_redzone_alternation_timing() {
   TEST_ASSERT_EQUAL(ScreenKind::Live, chooseScreen(plain, in));
   in.downPhase = true;
   TEST_ASSERT_EQUAL(ScreenKind::LiveDown, chooseScreen(plain, in));
+}
+
+// ------------------------------------------------------------------ stoppage labels (relay brk)
+struct BreakMock {
+  const char *name;
+  Brk brk;
+  const uint8_t *label;   // live_brk_<name>.png
+  const uint8_t *clock;   // first frame of live_brk_<name>_cycle.gif
+};
+static const BreakMock BREAK_MOCKS[] = {
+    {"tv", Brk::Tv, EXPECTED_live_brk_tv, EXPECTED_live_brk_tv_clock},
+    {"to_buf", Brk::ToBuf, EXPECTED_live_brk_to_buf, EXPECTED_live_brk_to_buf_clock},
+    {"to_opp", Brk::ToOpp, EXPECTED_live_brk_to_opp, EXPECTED_live_brk_to_opp_clock},
+    {"2min", Brk::TwoMin, EXPECTED_live_brk_2min, EXPECTED_live_brk_2min_clock},
+    {"endq", Brk::End1, EXPECTED_live_brk_endq, EXPECTED_live_brk_endq_clock},
+};
+
+// render.py BREAKS: label frames live_break(...) and the clock frames live(line="clock", ...) they alternate with.
+static BillsState breakState(Brk b) {
+  BillsState s = mockState();
+  s.brk = b;
+  switch (b) {
+    case Brk::Tv: strcpy(s.clock, "9:31"); break;
+    case Brk::ToBuf: s.bufTo = 1; strcpy(s.clock, "4:12"); break;
+    case Brk::ToOpp: s.oppTo = 2; strcpy(s.clock, "4:12"); break;
+    case Brk::TwoMin: strcpy(s.q, "Q2"); strcpy(s.clock, "2:00"); break;
+    case Brk::End1: strcpy(s.q, "Q1"); strcpy(s.clock, "0:00"); s.poss = Poss::None; break;
+    default: break;
+  }
+  return s;
+}
+
+static void test_live_break_frames_match_mockups() {
+  static Frame f;
+  TEST_ASSERT_EQUAL(4000, LIVE_CLOCK_MS);
+  TEST_ASSERT_EQUAL(3000, LIVE_BREAK_MS);
+  for (const BreakMock &m : BREAK_MOCKS) {
+    const BillsState s = breakState(m.brk);
+    char label[64];
+    snprintf(label, sizeof label, "live_brk_%s", m.name);
+    screenLiveBreak(f, s);
+    assertFrameEquals(m.label, f, label);
+    // Selector: clock line 4 s, then the label 3 s (live_brk_*_cycle.gif); the 4 s / 2 s down phase is ignored.
+    const struct { uint32_t t; const uint8_t *px; ScreenKind k; } at[] = {
+        {0, m.clock, ScreenKind::Live},          {3999, m.clock, ScreenKind::Live},
+        {4000, m.label, ScreenKind::LiveBreak},  {6999, m.label, ScreenKind::LiveBreak},
+        {7000, m.clock, ScreenKind::Live},       {7000 * 1000 + 4500, m.label, ScreenKind::LiveBreak}};
+    for (const auto &a : at) {
+      for (int down = 0; down < 2; down++) {
+        SelectInput in;
+        in.phaseMs = a.t;
+        in.downPhase = down;
+        const ScreenKind k = chooseScreen(s, in);
+        snprintf(label, sizeof label, "live_brk_%s @%u down=%d", m.name, (unsigned)a.t, down);
+        TEST_ASSERT_EQUAL_MESSAGE(a.k, k, label);
+        renderScreen(f, k, s, in);
+        assertFrameEquals(a.px, f, label);
+      }
+    }
+  }
+  // END 3RD / END 4TH: same layout as END 1ST, other words.
+  for (Brk b : {Brk::End3, Brk::End4}) {
+    static Frame want;
+    BillsState s = breakState(Brk::End1);
+    s.brk = b;
+    screenLiveBreak(f, s);
+    want.clear();
+    drawHeader(want, "NE", 2, 3, s.oppBg);
+    drawScores(want, 21, 17, Poss::None);
+    drawTextCentered(want, b == Brk::End3 ? "END 3RD" : "END 4TH", 24, COLOR_YELLOW);
+    assertFrameEquals(want.rgb, f, breakLabel(b));
+  }
+  // Brk::None draws the plain clock line; every label fits the 62 px line.
+  BillsState none = mockState();
+  screenLiveBreak(f, none);
+  assertFrameEquals(EXPECTED_live, f, "live_break without brk = live");
+  for (Brk b : {Brk::Tv, Brk::ToBuf, Brk::ToOpp, Brk::TwoMin, Brk::End1, Brk::End3, Brk::End4})
+    TEST_ASSERT_LESS_OR_EQUAL(62, textWidth(breakLabel(b)));
+  // to_opp uses the relay's opponent color at 35%, like the header.
+  BillsState opp = breakState(Brk::ToOpp);
+  opp.oppBg = 0x123456;
+  screenLiveBreak(f, opp);
+  TEST_ASSERT_EQUAL_HEX32(dimColor(0x123456, HEADER_DIM), f.get(0, 23));
+  TEST_ASSERT_EQUAL_HEX32(dimColor(0x123456, HEADER_DIM), f.get(63, 31));
+}
+
+static void test_live_break_priority() {
+  BillsState s = breakState(Brk::Tv);
+  SelectInput in;
+  in.phaseMs = 4000;   // label phase
+  TEST_ASSERT_EQUAL(ScreenKind::LiveBreak, chooseScreen(s, in));
+  // Red zone keeps its own alternation (RED ZONE / down line): no stoppage label.
+  BillsState rz = s;
+  rz.redzone = true;
+  for (uint32_t t : {0u, 700u, 4000u, 4700u, 6000u}) {
+    in.phaseMs = t;
+    const ScreenKind k = chooseScreen(rz, in);
+    TEST_ASSERT_TRUE(k == ScreenKind::LiveRedZone || k == ScreenKind::LiveDown);
+  }
+  // Stale data (no good poll for 3 min): no clock and no label.
+  in.phaseMs = 4000;
+  in.liveStale = true;
+  TEST_ASSERT_EQUAL(ScreenKind::LiveStale, chooseScreen(s, in));
+  in.liveStale = false;
+  // Halftime, offline, portal, safe mode win as before.
+  BillsState h = s;
+  strcpy(h.q, "HALF");
+  TEST_ASSERT_EQUAL(ScreenKind::Halftime, chooseScreen(h, in));
+  in.offlineLong = true;
+  TEST_ASSERT_EQUAL(ScreenKind::NoWifi, chooseScreen(s, in));
+  in.offlineLong = false;
+  in.safeMode = true;
+  TEST_ASSERT_EQUAL(ScreenKind::SafeMode, chooseScreen(s, in));
+  in.safeMode = false;
+  // Not live: ignored.
+  BillsState post = s;
+  post.state = GameState::Post;
+  TEST_ASSERT_NOT_EQUAL(ScreenKind::LiveBreak, chooseScreen(post, in));
+  // A label works without a down line too.
+  s.dd[0] = 0;
+  TEST_ASSERT_EQUAL(ScreenKind::LiveBreak, chooseScreen(s, in));
+  // The touchdown tail during a stoppage still shows the clock line.
+  static Frame f, ref;
+  BillsState td = tdStateForBreak();
+  renderAnimTail(f, AnimTail::Live, td, in);
+  screenLive(ref, td, false);
+  assertFrameEquals(ref.rgb, f, "anim tail during a TV break");
+  TEST_ASSERT_EQUAL_STRING("live_break", screenName(ScreenKind::LiveBreak));
+}
+
+static void test_parse_brk() {
+  const struct { const char *json; Brk want; } cases[] = {
+      {"{\"state\":\"in\",\"brk\":\"tv\"}", Brk::Tv},
+      {"{\"state\":\"in\",\"brk\":\"to_buf\"}", Brk::ToBuf},
+      {"{\"state\":\"in\",\"brk\":\"to_opp\"}", Brk::ToOpp},
+      {"{\"state\":\"in\",\"brk\":\"2min\"}", Brk::TwoMin},
+      {"{\"state\":\"in\",\"brk\":\"end1\"}", Brk::End1},
+      {"{\"state\":\"in\",\"brk\":\"end3\"}", Brk::End3},
+      {"{\"state\":\"in\",\"brk\":\"end4\"}", Brk::End4},
+      {"{\"state\":\"in\",\"brk\":\"end2\"}", Brk::None},     // unknown value
+      {"{\"state\":\"in\",\"brk\":\"TV\"}", Brk::None},       // case-sensitive
+      {"{\"state\":\"in\",\"brk\":\"\"}", Brk::None},
+      {"{\"state\":\"in\",\"brk\":null}", Brk::None},
+      {"{\"state\":\"in\",\"brk\":3}", Brk::None},
+      {"{\"state\":\"in\",\"brk\":{\"x\":1}}", Brk::None},
+      {"{\"state\":\"in\"}", Brk::None},                       // older relay: no field
+  };
+  for (const auto &c : cases) {
+    bool ok = false;
+    const BillsState s = parseStr(c.json, &ok);
+    TEST_ASSERT_TRUE_MESSAGE(ok, c.json);
+    TEST_ASSERT_EQUAL_MESSAGE(c.want, s.brk, c.json);
+  }
+  TEST_ASSERT_EQUAL(Brk::Tv, parseCase("tv-break").brk);
+  TEST_ASSERT_EQUAL(Brk::ToOpp, parseCase("timeout-opp").brk);
+  TEST_ASSERT_EQUAL(2, parseCase("timeout-opp").oppTo);
+  TEST_ASSERT_EQUAL(Brk::None, parseCase("live-bills-ball").brk);
+  TEST_ASSERT_EQUAL(Brk::None, parseBrk(nullptr));
+  TEST_ASSERT_EQUAL_STRING("", breakLabel(Brk::None));
+  TEST_ASSERT_EQUAL_STRING("TIMEOUT", breakLabel(Brk::ToBuf));
+  TEST_ASSERT_EQUAL_STRING("2 MIN WARN", breakLabel(Brk::TwoMin));
 }
 
 // ------------------------------------------------------------------ event player
@@ -1132,6 +1299,16 @@ static void test_demo_steps_match_mockups() {
       {"redzone", 0, EXPECTED_redzone_label},
       {"redzone", 700, EXPECTED_redzone_down},
       {"redzone", 2000, EXPECTED_redzone_label},
+      {"tv break", 0, EXPECTED_live_brk_tv_clock},
+      {"tv break", 4000, EXPECTED_live_brk_tv},
+      {"timeout bills", 0, EXPECTED_live_brk_to_buf_clock},
+      {"timeout bills", 4000, EXPECTED_live_brk_to_buf},
+      {"timeout opponent", 0, EXPECTED_live_brk_to_opp_clock},
+      {"timeout opponent", 6999, EXPECTED_live_brk_to_opp},
+      {"two-minute warning", 0, EXPECTED_live_brk_2min_clock},
+      {"two-minute warning", 4000, EXPECTED_live_brk_2min},
+      {"end of quarter", 3999, EXPECTED_live_brk_endq_clock},
+      {"end of quarter", 4000, EXPECTED_live_brk_endq},
       {"halftime", 0, EXPECTED_halftime},
       {"final win", 0, EXPECTED_final_win},
       {"final loss", 0, EXPECTED_final_loss},
@@ -2272,6 +2449,9 @@ int main() {
   RUN_TEST(test_dynamic_tail_matches_gif_last_frames);
   RUN_TEST(test_redzone_frames_match_gif);
   RUN_TEST(test_redzone_alternation_timing);
+  RUN_TEST(test_live_break_frames_match_mockups);
+  RUN_TEST(test_live_break_priority);
+  RUN_TEST(test_parse_brk);
   RUN_TEST(test_event_kind_to_animation);
   RUN_TEST(test_event_kind_from_relay_cases);
   RUN_TEST(test_event_new_id_plays_once);

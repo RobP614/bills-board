@@ -53,6 +53,10 @@ Good to know:
   come from the relay.
 - Red zone (`redzone` true): the red rails stay on and the bottom line alternates the red "RED ZONE" bar (0.7 s)
   with the down line (1.3 s) like `redzone.gif`; with no down line it alternates with the clock line.
+- Stoppage labels (relay `brk`): while the game is stopped the bottom line alternates the clock line (4 s) with a
+  label (3 s) instead of the down line: "TV BREAK", "TIMEOUT" (on the calling team's color), "2 MIN WARN",
+  "END 1ST" / "END 3RD" / "END 4TH" (`live_brk_*`). The red zone and the stale-clock rule win over a label; a missing
+  or unknown `brk` means no label. Serial `s` shows the current label.
 - Event animations: when a poll returns an `event.id` different from the last one played, the animation for
   `event.type` plays once (`TD` touchdown, `FG` field goal, `SAFETY` safety, `TAKEAWAY` takeaway with the word by
   `event.kind`: `INT` "PICKED OFF", `FUMBLE` "FUMBLE", missing kind "TAKEAWAY"; `WIN` bills win), then the normal

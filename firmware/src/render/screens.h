@@ -35,6 +35,10 @@ void screenLiveStale(Frame &f, const BillsState &s);
 // Red-zone label half of the alternation (redzone.gif frame 0): the live screen with the bottom line
 // (y23-31) replaced by a red bar and "RED ZONE" in white.
 void screenRedZoneLabel(Frame &f, const BillsState &s);
+// Stoppage label half of the live alternation (render.py live_break(), live_brk_*.png): header + scores, bottom line
+// (y23-31) = s.brk's label: "TV BREAK" white on a DGRAY bar, "TIMEOUT" white on the calling team's header color at
+// 35% (BUF blue / s.oppBg), "2 MIN WARN" / "END 1ST|3RD|4TH" yellow without a bar. Brk::None: the clock line.
+void screenLiveBreak(Frame &f, const BillsState &s);
 void screenHalftime(Frame &f, const BillsState &s);
 void screenFinal(Frame &f, const BillsState &s);   // W/L chosen from the scores
 void screenWifiSetup(Frame &f);
@@ -58,7 +62,7 @@ void screenNextGameStatic(Frame &f, const BillsState &s);
 // --- Screen selection (main-loop logic, portable so it can be tested) -------------------------------
 enum class ScreenKind : uint8_t {
   Splash, Live, LiveDown, LiveRedZone, Halftime, FinalWin, FinalLoss,
-  NextGame, GameDay, Offseason, NextGameStatic, WifiSetup, NoWifi, SafeMode, LiveStale
+  NextGame, GameDay, Offseason, NextGameStatic, WifiSetup, NoWifi, SafeMode, LiveStale, LiveBreak
 };
 const char *screenName(ScreenKind k);
 
@@ -77,6 +81,9 @@ struct SelectInput {
 // state in (not halftime) with in.liveStale -> LiveStale (no clock line, no red-zone alternation).
 // state in + redzone (not halftime): phaseMs % 2000 < 700 -> LiveRedZone (RED ZONE bar), else the down line
 // (LiveDown; Live with the clock if dd is empty); in.downPhase is ignored then.
+// state in + brk (stoppage, not red zone): phaseMs % 7000 >= 4000 -> LiveBreak (the label replaces the down line),
+// else Live (clock); in.downPhase is ignored then. So the in-game priority is: halftime > stale clock > red zone >
+// stoppage label > clock / down alternation.
 // pre/none: game day -> GameDay; kickoff within 21 days -> NextGame (20 s) / Offseason (10 s) rotation;
 // otherwise Offseason. post: final until 06:00 Eastern the next day, then the pre/none rules.
 ScreenKind chooseScreen(const BillsState &s, const SelectInput &in);

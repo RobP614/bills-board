@@ -5,12 +5,18 @@
 #include "config.h"
 
 enum Sample : uint8_t {
-  S_LIVE, S_REDZONE, S_HALF, S_WIN, S_LOSS, S_NEXT, S_NEXT_LT24, S_GAMEDAY, S_OFFSEASON, S_WIFI, S_NOWIFI, S_TD, S_OTHER
+  S_LIVE, S_REDZONE, S_HALF, S_WIN, S_LOSS, S_NEXT, S_NEXT_LT24, S_GAMEDAY, S_OFFSEASON, S_WIFI, S_NOWIFI, S_TD, S_OTHER,
+  S_BRK_TV, S_BRK_TO_BUF, S_BRK_TO_OPP, S_BRK_2MIN, S_BRK_END1
 };
 
 static const DemoStep STEPS[] = {
     {"live", AnimId::None, 6000, S_LIVE},
     {"redzone", AnimId::None, 4000, S_REDZONE},
+    {"tv break", AnimId::None, 7000, S_BRK_TV},   // stoppage labels: clock 4 s, label 3 s (live_brk_*_cycle.gif)
+    {"timeout bills", AnimId::None, 7000, S_BRK_TO_BUF},
+    {"timeout opponent", AnimId::None, 7000, S_BRK_TO_OPP},
+    {"two-minute warning", AnimId::None, 7000, S_BRK_2MIN},
+    {"end of quarter", AnimId::None, 7000, S_BRK_END1},
     {"halftime", AnimId::None, 3000, S_HALF},
     {"final win", AnimId::None, 3000, S_WIN},
     {"final loss", AnimId::None, 3000, S_LOSS},
@@ -78,6 +84,32 @@ void demoPrepare(const DemoStep &step, uint32_t elapsedMs, BillsState &out, Sele
     case S_REDZONE:
       s.redzone = true;
       strcpy(s.dd, "1ST & 10");
+      break;
+    // render.py BREAKS: the label frames and the clock frames they alternate with.
+    case S_BRK_TV:
+      s.brk = Brk::Tv;
+      strcpy(s.clock, "9:31");
+      break;
+    case S_BRK_TO_BUF:
+      s.brk = Brk::ToBuf;
+      s.bufTo = 1;
+      strcpy(s.clock, "4:12");
+      break;
+    case S_BRK_TO_OPP:
+      s.brk = Brk::ToOpp;
+      s.oppTo = 2;
+      strcpy(s.clock, "4:12");
+      break;
+    case S_BRK_2MIN:
+      s.brk = Brk::TwoMin;
+      strcpy(s.q, "Q2");
+      strcpy(s.clock, "2:00");
+      break;
+    case S_BRK_END1:
+      s.brk = Brk::End1;
+      strcpy(s.q, "Q1");
+      strcpy(s.clock, "0:00");
+      s.poss = Poss::None;
       break;
     case S_HALF:
       s.bufScore = 14;

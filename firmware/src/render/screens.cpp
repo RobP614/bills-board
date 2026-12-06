@@ -76,6 +76,24 @@ void screenRedZoneLabel(Frame &f, const BillsState &s) {
   drawTextCentered(f, "RED ZONE", 24, COLOR_WHITE);
 }
 
+void screenLiveBreak(Frame &f, const BillsState &s) {
+  if (s.brk == Brk::None) {
+    screenLive(f, s, false);
+    return;
+  }
+  f.clear();
+  drawHeader(f, s.oppAbbr, s.bufTo, s.oppTo, s.oppBg);
+  drawScores(f, s.bufScore, s.oppScore, s.poss);
+  uint32_t text = COLOR_YELLOW;
+  switch (s.brk) {
+    case Brk::Tv: f.rect(0, 23, 63, 31, COLOR_DGRAY); text = COLOR_WHITE; break;
+    case Brk::ToBuf: f.rect(0, 23, 63, 31, dimColor(COLOR_BLUE, HEADER_DIM)); text = COLOR_WHITE; break;
+    case Brk::ToOpp: f.rect(0, 23, 63, 31, dimColor(s.oppBg, HEADER_DIM)); text = COLOR_WHITE; break;
+    default: break;   // 2 MIN WARN, END 1ST/3RD/4TH: yellow, no bar
+  }
+  drawTextCentered(f, breakLabel(s.brk), 24, text);
+}
+
 void screenHalftime(Frame &f, const BillsState &s) {
   f.clear();
   drawHeader(f, s.oppAbbr, s.bufTo, s.oppTo, s.oppBg);
@@ -244,6 +262,7 @@ const char *screenName(ScreenKind k) {
     case ScreenKind::NoWifi: return "no_wifi";
     case ScreenKind::SafeMode: return "safe_mode";
     case ScreenKind::LiveStale: return "live_stale";
+    case ScreenKind::LiveBreak: return "live_break";
   }
   return "?";
 }
@@ -294,6 +313,8 @@ ScreenKind chooseScreen(const BillsState &s, const SelectInput &in) {
         if (in.phaseMs % (RED_ZONE_LABEL_MS + RED_ZONE_DOWN_MS) < RED_ZONE_LABEL_MS) return ScreenKind::LiveRedZone;
         return s.dd[0] ? ScreenKind::LiveDown : ScreenKind::Live;
       }
+      if (s.brk != Brk::None)   // stoppage: clock 4 s / label 3 s instead of clock / down
+        return in.phaseMs % (LIVE_CLOCK_MS + LIVE_BREAK_MS) >= LIVE_CLOCK_MS ? ScreenKind::LiveBreak : ScreenKind::Live;
       return (in.downPhase && s.dd[0]) ? ScreenKind::LiveDown : ScreenKind::Live;
     case GameState::Post:
       if (finalStillShown(s, in)) return s.bufScore > s.oppScore ? ScreenKind::FinalWin : ScreenKind::FinalLoss;
@@ -332,5 +353,6 @@ void renderScreen(Frame &f, ScreenKind k, const BillsState &s, const SelectInput
     case ScreenKind::NoWifi: screenNoWifi(f); break;
     case ScreenKind::SafeMode: screenSafeMode(f); break;
     case ScreenKind::LiveStale: screenLiveStale(f, s); break;
+    case ScreenKind::LiveBreak: screenLiveBreak(f, s); break;
   }
 }
