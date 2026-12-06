@@ -517,7 +517,7 @@ static void test_parse_live() {
   TEST_ASSERT_EQUAL_STRING("8:20 PM", s.nextTime);
   TEST_ASSERT_EQUAL_STRING("AT PACKERS", s.nextOpp);
   TEST_ASSERT_EQUAL_INT64(1797211200, s.nextKickoff);
-  TEST_ASSERT_EQUAL(10, s.poll);
+  TEST_ASSERT_EQUAL(5, s.poll);
   TEST_ASSERT_FALSE(s.stale);
 }
 

@@ -13,7 +13,7 @@ export const ESPN_URLS = {
 };
 
 /** cf.cacheTtl (seconds) per endpoint. */
-const TTL = { scoreboard: 5, summary: 5, team: 600, schedule: 3600 };
+const TTL = { scoreboard: 2, summary: 2, team: 600, schedule: 3600 };
 
 async function getJson(url: string, cacheTtl: number): Promise<Json> {
   const ctrl = new AbortController();

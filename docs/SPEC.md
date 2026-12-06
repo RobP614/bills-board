@@ -11,7 +11,7 @@ ESPN site API ──► Cloudflare Worker "relay" (free plan) ──► GET /bil
 GitHub Releases ──► firmware .bin (built by GitHub Actions on tag) ──► board OTA (nightly check)
 ```
 Why the relay: ESPN scoreboard JSON is huge for an MCU; one place to fix if ESPN changes; event logic
-lives server-side; cache 5 s so N boards = 1 upstream call.
+lives server-side; cache 2 s so N boards = 1 upstream call.
 
 ## 3. ESPN sources (unofficial — verify live, save fixtures)
 - Scoreboard: `https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard`
@@ -48,7 +48,7 @@ during real games; hand-edit copies for the rest.
                               // TAKEAWAY also has optional "kind": "INT" | "FUMBLE" (omitted on other types)
   "next": { "day": "SUN 12/6", "time": "4:25 PM", "opp": "AT PATRIOTS",
             "tv": "CBS", "kickoff": 1796592300 },   // times in America/New_York
-  "poll": 10,                 // seconds until the board should poll again
+  "poll": 5,                  // seconds until the board should poll again
   "ts": 1796590000            // relay time (also used to set clock if NTP fails)
 }
 ```
@@ -71,8 +71,11 @@ two-point / safety, kickoff, punt, interception, opponent fumble recovery, turno
 score; also timeouts, two-minute warning, end of quarter/half) the latest non-administrative play in the summary is
 used instead; without a summary the plain `isRedZone` rule applies.
 
-**Poll schedule:** `in` → 10 s; game day `pre` within 3 h → 60 s; `pre` otherwise → 15 min;
-`post` → 15 min; `none` → 6 h.
+**Poll schedule:** `in` → 5 s; game day `pre` within 3 h → 60 s; `pre` otherwise → 15 min;
+`post` → 15 min; `none` → 6 h. The relay caches `/bills` for 2 s (Cache API + isolate memory, `cache-control:
+max-age=2`) and fetches the ESPN scoreboard and summary with `cf.cacheTtl` 2 (team 600 s, schedule 3600 s), so a 5 s
+live poll sees a new play within ~2-7 s of ESPN posting it. Request budget (Workers free plan, 100k requests/day):
+one board polling every 5 s for a whole day is ~17.3k requests; a game is ~3.5 h ≈ 2.5k.
 **Errors:** on ESPN failure return last cached body (Cache API) with `"stale": true`; never 5xx to the board
 if a cached body exists. Endpoint `/bills?mock=<fixture>` returns a fixture (dev only, for testing screens).
 
@@ -148,7 +151,8 @@ each channel by 0.35; abbreviations stay full-brightness white), which keeps the
   below the provisional cap); **night (22:00-07:00 Eastern) = 38** (about 15% of 255). Exception: while the relay state is
   `in` (a live game) the day value is used even at night. Changes fade over ~2 s. Never above the cap. If the clock is not
   known yet the day value is used. Serial `+` / `-` pauses automatic dimming until `x`.
-- **Polling:** obey `poll`; 5 s HTTP timeout; exponential backoff on errors; keep last good data.
+- **Polling:** obey `poll` (5 s while a game is `in`, SPEC §4 poll schedule); 5 s HTTP timeout; exponential backoff on
+  errors; keep last good data.
 - **OTA:** nightly at 03:00 Eastern + a random 0-45 min (once per night; failed checks retry every 10 min until
   04:30 ET, then give up for the night): fetch the manifest, and only if `version` is newer (SemVer), `sha256` is 64 hex and `url` is https, force a `/bills` poll and, only if it succeeded
   (HTTP 200 + parsed) in that same cycle, download over HTTPS (core CA bundle, following the GitHub CDN redirect), stream into the other OTA slot while computing

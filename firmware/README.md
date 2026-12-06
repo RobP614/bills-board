@@ -96,7 +96,7 @@ Single keys act immediately; `m` starts a line that ends with Enter.
 | `u` + Enter | check for an update now (ignores the nightly schedule; still skips while a game is `in` or within 3 h of kickoff) |
 | `u!` + Enter | same, but forces the update even during a game / near kickoff / past the 3-strike limit / without a good last poll (still only if the manifest version is newer) |
 
-Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=10s heap=187000`
+Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=5s heap=187000`
 (failures print `poll FAIL http=-1 (...) retry=20s`).
 
 ## Phase 6: hardening

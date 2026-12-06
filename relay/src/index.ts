@@ -7,8 +7,9 @@ import { FRESH_KEY, LAST_GOOD_KEY, FRESH_TTL_S, LAST_GOOD_TTL_S, mem } from "./c
 type Env = Cloudflare.Env;
 
 const CORS = { "access-control-allow-origin": "*" };
+const FRESH_CC = `max-age=${FRESH_TTL_S}`;
 
-function json(data: unknown | string, status = 200, cacheControl = "max-age=5", source?: string): Response {
+function json(data: unknown | string, status = 200, cacheControl = FRESH_CC, source?: string): Response {
   const headers: Record<string, string> = { "content-type": "application/json", "cache-control": cacheControl, ...CORS };
   if (source) headers["x-relay-cache"] = source; // /bills: memory|cache|miss|stale; /firmware: channels|fallback
   return new Response(typeof data === "string" ? data : JSON.stringify(data), { status, headers });
@@ -40,11 +41,11 @@ async function handleBills(url: URL, env: Env, ctx: ExecutionContext): Promise<R
   if (mock !== null) return handleMock(mock, env);
 
   const nowMs = Date.now();
-  if (mem.fresh && mem.fresh.expiresMs > nowMs) return json(mem.fresh.body, 200, "max-age=5", "memory");
+  if (mem.fresh && mem.fresh.expiresMs > nowMs) return json(mem.fresh.body, 200, FRESH_CC, "memory");
 
   const cache = caches.default;
   const fresh = await cache.match(FRESH_KEY);
-  if (fresh) return json(await fresh.text(), 200, "max-age=5", "cache");
+  if (fresh) return json(await fresh.text(), 200, FRESH_CC, "cache");
 
   try {
     const body = JSON.stringify(buildBills(await fetchInputs(), nowMs));
@@ -53,14 +54,14 @@ async function handleBills(url: URL, env: Env, ctx: ExecutionContext): Promise<R
     ctx.waitUntil(
       Promise.all([cache.put(FRESH_KEY, cacheable(body, FRESH_TTL_S)), cache.put(LAST_GOOD_KEY, cacheable(body, LAST_GOOD_TTL_S))]),
     );
-    return json(body, 200, "max-age=5", "miss");
+    return json(body, 200, FRESH_CC, "miss");
   } catch (err) {
     console.warn("bills: ESPN fetch/build failed, serving stale:", err instanceof Error ? err.message : err);
     const body = await staleBody(cache, nowMs);
     // Hold the stale body briefly so a flapping upstream is not hammered by every board.
     mem.fresh = { body, expiresMs: nowMs + FRESH_TTL_S * 1000 };
     ctx.waitUntil(cache.put(FRESH_KEY, cacheable(body, FRESH_TTL_S)));
-    return json(body, 200, "max-age=5", "stale"); // always 200 for the board
+    return json(body, 200, FRESH_CC, "stale"); // always 200 for the board
   }
 }
 
