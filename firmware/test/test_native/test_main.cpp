@@ -518,7 +518,7 @@ static void test_parse_live() {
   TEST_ASSERT_EQUAL_STRING("8:20 PM", s.nextTime);
   TEST_ASSERT_EQUAL_STRING("AT PACKERS", s.nextOpp);
   TEST_ASSERT_EQUAL_INT64(1797211200, s.nextKickoff);
-  TEST_ASSERT_EQUAL(5, s.poll);
+  TEST_ASSERT_EQUAL(3, s.poll);   // live poll (relay POLL.in)
   TEST_ASSERT_FALSE(s.stale);
 }
 
@@ -599,12 +599,15 @@ static void test_parse_extras() {
   BillsState s = parseStr("{\"state\":\"in\",\"stale\":true,\"unknown\":{\"a\":[1,2,3]},\"poll\":1,"
                           "\"ts\":1796590000,\"opp\":{\"abbr\":\"WAYTOOLONGABBR\",\"bg\":\"#00FF10\"}}");
   TEST_ASSERT_TRUE(s.stale);
-  TEST_ASSERT_EQUAL(5, s.poll);   // clamped up
+  TEST_ASSERT_EQUAL(3, s.poll);   // clamped up to the 3 s floor
   TEST_ASSERT_EQUAL_INT64(1796590000, s.ts);
   TEST_ASSERT_EQUAL_STRING("WAYTO", s.oppAbbr);   // truncated to the buffer, still terminated
   TEST_ASSERT_EQUAL_HEX32(0x00FF10, s.oppBg);
   TEST_ASSERT_EQUAL(21600, parseStr("{\"state\":\"none\",\"poll\":99999999}").poll);
-  TEST_ASSERT_EQUAL(5, clampPollSeconds(-3));
+  TEST_ASSERT_EQUAL(3, clampPollSeconds(-3));
+  TEST_ASSERT_EQUAL(3, clampPollSeconds(2));
+  TEST_ASSERT_EQUAL(3, clampPollSeconds(3));   // live poll is not clamped up to 5
+  TEST_ASSERT_EQUAL(5, clampPollSeconds(5));
   TEST_ASSERT_EQUAL(10, clampPollSeconds(10));
 }
 

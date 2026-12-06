@@ -84,7 +84,7 @@ describe("GET /bills", () => {
     const res = await get("/bills");
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/json");
-    expect(res.headers.get("cache-control")).toBe("max-age=2");
+    expect(res.headers.get("cache-control")).toBe("max-age=1");
     const body = (await res.json()) as BillsResponse;
     expectValidContract(body);
     expect(body).toMatchObject({ v: 1, state: "pre", opp: { abbr: "NE", bg: "C60C30" }, next: { opp: "AT PATRIOTS", kickoff: 1796592300 } });
@@ -94,24 +94,24 @@ describe("GET /bills", () => {
     expect(up.calls).not.toContain(ESPN_URLS.schedule); // team capture had nextEvent
   });
 
-  it("live game: polls every 5 s; ESPN scoreboard/summary edge-cached 2 s, team/schedule unchanged", async () => {
+  it("live game: polls every 3 s; ESPN scoreboard/summary edge-cached 1 s, team/schedule unchanged", async () => {
     const live = caseByName("live-bills-ball");
     up.scoreboard = live.scoreboard;
     up.team = live.team;
     up.summary = live.summary;
     const body = (await (await get("/bills")).json()) as BillsResponse;
     expect(body.state).toBe("in");
-    expect(body.poll).toBe(5);
-    expect(up.ttl[ESPN_URLS.scoreboard]).toBe(2);
-    expect(up.ttl[ESPN_URLS.summary(live.scoreboard.events[0].id)]).toBe(2);
+    expect(body.poll).toBe(3);
+    expect(up.ttl[ESPN_URLS.scoreboard]).toBe(1);
+    expect(up.ttl[ESPN_URLS.summary(live.scoreboard.events[0].id)]).toBe(1);
     expect(up.ttl[ESPN_URLS.team]).toBe(600);
   });
 
-  it("fresh cache window is 2 s", () => {
-    expect(FRESH_TTL_S).toBe(2);
+  it("fresh cache window is 1 s", () => {
+    expect(FRESH_TTL_S).toBe(1);
   });
 
-  it("second request within 2 s is served from cache (ESPN called once)", async () => {
+  it("second request within 1 s is served from cache (ESPN called once)", async () => {
     const first = await (await get("/bills")).text();
     const second = await (await get("/bills")).text();
     expect(second).toBe(first);
@@ -120,7 +120,7 @@ describe("GET /bills", () => {
 
   it("ESPN 500 after a good response -> 200 stale:true with the previous data", async () => {
     const good = (await (await get("/bills")).json()) as BillsResponse;
-    await caches.default.delete(FRESH_KEY); // simulate the 2 s freshness window elapsing
+    await caches.default.delete(FRESH_KEY); // simulate the 1 s freshness window elapsing
     _expireMemoryFresh();
     up.mode = "500";
     const res = await get("/bills");

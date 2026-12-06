@@ -3,8 +3,8 @@
 /** Cache API keys (any URL works; the Cache API only needs a GET request key). */
 export const FRESH_KEY = "https://relay.internal/bills";
 export const LAST_GOOD_KEY = "https://relay.internal/bills-last-good";
-/** Fresh window: short so a 5 s live poll sees each new play; still coalesces several boards into one ESPN fetch. */
-export const FRESH_TTL_S = 2;
+/** Fresh window: short so a 3 s live poll sees each new play; still coalesces several boards into one ESPN fetch. */
+export const FRESH_TTL_S = 1;
 export const LAST_GOOD_TTL_S = 7 * 24 * 3600;
 
 /**

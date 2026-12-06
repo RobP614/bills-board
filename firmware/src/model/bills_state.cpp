@@ -110,7 +110,7 @@ void downLineText(const char *dd, char *out, size_t outSize, int maxWidth) {
   copyStr(out, outSize, buf);
 }
 
-int clampPollSeconds(int poll) { return poll < 5 ? 5 : (poll > 21600 ? 21600 : poll); }
+int clampPollSeconds(int poll) { return poll < 3 ? 3 : (poll > 21600 ? 21600 : poll); }   // 3 s = live poll
 
 const char *gameStateName(GameState s) {
   switch (s) {

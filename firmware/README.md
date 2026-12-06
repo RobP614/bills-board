@@ -45,7 +45,7 @@ Good to know:
 ## What it does
 - Polls `https://bills-board-relay.robp614.workers.dev/bills` (`RELAY_URL` in `include/config.h`) over HTTPS
   with certificate checking (the Arduino core's built-in CA bundle). It obeys the relay's `poll` seconds
-  (clamped 5 s to 6 h). Errors back off 10, 20, 40, 60 s (capped) and the last good data stays on screen.
+  (clamped 3 s to 6 h). Errors back off 10, 20, 40, 60 s (capped) and the last good data stays on screen.
 - Time: NTP (`EST5EDT`); if NTP is not reachable the clock is set from the relay's `ts`.
 - Screens: live (quarter + clock for 4 s, then the down line for 2 s), halftime, final win / loss
   (held until 06:00 Eastern the day after the game ended), next game, game day, off-season clock,
@@ -97,7 +97,7 @@ Single keys act immediately; `m` starts a line that ends with Enter.
 | `u` + Enter | check for an update now (ignores the nightly schedule; still skips while a game is `in` or within 3 h of kickoff) |
 | `u!` + Enter | same, but forces the update even during a game / near kickoff / past the 3-strike limit / without a good last poll (still only if the manifest version is newer) |
 
-Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=5s heap=187000`
+Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=3s heap=187000`
 (failures print `poll FAIL http=-1 (...) retry=20s`).
 
 ## Phase 6: hardening
