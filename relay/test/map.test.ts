@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { EVENT_WINDOW_S, PAT_WINDOW_S, buildBills, emptyResponse, findNextGame } from "../src/map";
+import {
+  END_FALLBACK_S,
+  EVENT_WINDOW_S,
+  PAT_WINDOW_S,
+  POST_LOSS_S,
+  POST_WIN_S,
+  WIN_REPLAY_S,
+  buildBills,
+  emptyResponse,
+  findNextGame,
+  gameEndMs,
+  wantPostSummary,
+} from "../src/map";
 import { caseByName, cases, expectValidContract } from "./helpers";
 import type { Case } from "./helpers";
 import type { Json } from "../src/types";
@@ -11,6 +23,7 @@ import espnTeam from "./fixtures/espn-team-buf-raw.json";
 import espnSchedule from "./fixtures/espn-schedule-buf-raw.json";
 import summaryHou from "./fixtures/espn-summary-buf-hou-401872660-raw.json";
 import summaryNeBuf from "./fixtures/espn-summary-ne-buf-401872971-raw.json";
+import summaryKcBuf from "./fixtures/espn-summary-kc-buf-401873082-raw.json";
 import summaryLive from "./fixtures/espn-summary-live-401873096-raw.json";
 import sb183104 from "./fixtures/espn-live-401873105-183104-scoreboard.json";
 import sb183137 from "./fixtures/espn-live-401873105-183137-scoreboard.json";
@@ -32,7 +45,7 @@ describe("fixture cases", () => {
       [
         "pregame-gameday", "pregame-week", "live-bills-ball", "live-opp-ball", "redzone", "opp-redzone", "halftime", "bills-td",
         "bills-td-old", "bills-fg", "bills-safety", "takeaway-int", "takeaway-fumble", "opp-td", "opp-int", "overtime", "final-win",
-        "final-loss", "bye-week", "summary-missing", "bills-xp", "bills-2pt", "tv-break", "timeout-opp",
+        "final-loss", "final-over", "bye-week", "summary-missing", "bills-xp", "bills-2pt", "tv-break", "timeout-opp",
       ].sort(),
     );
   });
@@ -648,5 +661,171 @@ describe("extra point / two-point events", () => {
     const lp = c.scoreboard.events[0].competitions[0].situation.lastPlay;
     lp.text += " T.Bass extra point is GOOD, Center-R.Ferguson, Holder-T.Doman.";
     expect(run(c).event).toEqual({ id: "4018731051234-pat", type: "XP" });
+  });
+});
+
+describe("post-game window: loss / tie 20 min, win 45 min with replays (SPEC §5)", () => {
+  // Real captures: NE 29 @ BUF 26 (401872971, End of Game 20:11:48Z) and KC 10 @ BUF 13 (401873082, End of Game
+  // 04:26:07Z, walk-off FG). Full raw summaries, as the relay would fetch them; null = no summary (fetch failed).
+  const LOSS_END = Date.parse("2026-10-04T20:11:48Z");
+  const WIN_END = Date.parse("2026-11-27T04:26:07Z");
+  const MIN = 60_000;
+  const loss = (ms: number, summary: Json = summaryNeBuf, scoreboard: Json = espnScoreboardLoss) =>
+    buildBills({ scoreboard, team: espnTeam, summary }, ms);
+  const win = (ms: number, summary: Json = summaryKcBuf, scoreboard: Json = espnScoreboardWin) =>
+    buildBills({ scoreboard, team: espnTeam, summary }, ms);
+  const strip = (summary: Json, fn: (p: Json) => void): Json => {
+    const s = structuredClone(summary) as Json;
+    for (const d of s.drives.previous) for (const p of d.plays) fn(p);
+    return s;
+  };
+
+  const expectFinal = (out: ReturnType<typeof buildBills>) => {
+    expectValidContract(out);
+    expect(out.state).toBe("post");
+    expect(out.q).toBe("FINAL");
+    expect(out.poll).toBe(60);
+  };
+  const expectNoGame = (out: ReturnType<typeof buildBills>) => {
+    expectValidContract(out);
+    expect(out).toMatchObject({ state: "none", q: "", event: null, poll: 900, buf: { score: 0, rec: expect.any(String) } });
+    expect(out.buf.rec).not.toBe("");
+    expect(out.next).toMatchObject({ opp: "AT PATRIOTS", kickoff: 1796592300 });
+    expect(out.opp).toMatchObject({ abbr: "NE", score: 0 });
+  };
+
+  it("constants: 20 / 45 min, replays every 15 min, fallback kickoff + 3 h 15 m", () => {
+    expect([POST_LOSS_S, POST_WIN_S, WIN_REPLAY_S, END_FALLBACK_S]).toEqual([1200, 2700, 900, 11700]);
+  });
+
+  it("end time = the End of Game play's wallclock (real summaries)", () => {
+    expect(gameEndMs(summaryNeBuf, "401872971", Date.parse("2026-10-04T17:00Z"), LOSS_END + MIN)).toEqual({
+      ms: LOSS_END,
+      source: "end-of-game",
+    });
+    expect(gameEndMs(summaryKcBuf, "401873082", Date.parse("2026-11-27T01:20Z"), WIN_END + MIN)).toEqual({
+      ms: WIN_END,
+      source: "end-of-game",
+    });
+  });
+
+  it("loss: final at 5 and 19 min (no event), the normal rotation at 21 min", () => {
+    for (const m of [5, 19]) {
+      const out = loss(LOSS_END + m * MIN);
+      expectFinal(out);
+      expect(out.event).toBeNull();
+      expect(out.buf).toMatchObject({ score: 26, rec: "3-1" });
+    }
+    const after = loss(LOSS_END + 21 * MIN);
+    expectNoGame(after);
+    expect(after.buf.rec).toBe("3-1"); // the game's record, not the (older) team capture
+    expect(loss(LOSS_END + POST_LOSS_S * 1000 - 1).state).toBe("post");
+    expect(loss(LOSS_END + POST_LOSS_S * 1000).state).toBe("none");
+  });
+
+  it("win: -final at 0 and 14 min, -final-r1 at 16, -final-r2 at 31 and 44, the normal rotation at 46", () => {
+    const ev = (m: number) => {
+      const out = win(WIN_END + m * MIN);
+      expectFinal(out);
+      return out.event;
+    };
+    expect(ev(0)).toEqual({ id: "401873082-final", type: "WIN" });
+    expect(ev(14)).toEqual({ id: "401873082-final", type: "WIN" });
+    expect(ev(16)).toEqual({ id: "401873082-final-r1", type: "WIN" });
+    expect(ev(31)).toEqual({ id: "401873082-final-r2", type: "WIN" });
+    expect(ev(44)).toEqual({ id: "401873082-final-r2", type: "WIN" });
+    expectNoGame(win(WIN_END + 46 * MIN));
+    expect(win(WIN_END + WIN_REPLAY_S * 1000).event?.id).toBe("401873082-final-r1");
+    expect(win(WIN_END + 2 * WIN_REPLAY_S * 1000).event?.id).toBe("401873082-final-r2");
+    expect(win(WIN_END + POST_WIN_S * 1000).state).toBe("none");
+  });
+
+  it("win ids minute by minute: three distinct ids, in order, each one a single run (each plays once)", () => {
+    const ids: string[] = [];
+    for (let s = 0; s < POST_WIN_S + 120; s += 30) {
+      const id = win(WIN_END + s * 1000).event?.id ?? "-";
+      if (ids[ids.length - 1] !== id) ids.push(id);
+    }
+    expect(ids).toEqual(["401873082-final", "401873082-final-r1", "401873082-final-r2", "-"]);
+  });
+
+  it("tie (or any non-win) is treated like a loss: 20 min, no event", () => {
+    const sb = structuredClone(espnScoreboardWin) as Json;
+    const buf = sb.events.find((e: Json) => e.id === "401873082").competitions[0].competitors.find(
+      (c: Json) => c.team.abbreviation === "BUF",
+    );
+    buf.score = "10";
+    const at19 = win(WIN_END + 19 * MIN, summaryKcBuf, sb);
+    expectFinal(at19);
+    expect(at19.event).toBeNull();
+    expect(win(WIN_END + 21 * MIN, summaryKcBuf, sb).state).toBe("none");
+  });
+
+  it("missing End of Game play -> the latest play wallclock", () => {
+    const s = structuredClone(summaryKcBuf) as Json;
+    const last = s.drives.previous[s.drives.previous.length - 1];
+    last.plays = last.plays.filter((p: Json) => p.type.text !== "End of Game");
+    last.plays[last.plays.length - 1].wallclock = "2026-11-27T04:25:07Z"; // the FG, 1 min earlier here
+    expect(gameEndMs(s, "401873082", null, WIN_END)).toEqual({ ms: WIN_END - MIN, source: "last-play" });
+    expect(win(WIN_END - MIN + 15 * MIN, s).event?.id).toBe("401873082-final-r1");
+  });
+
+  it("no play wallclocks -> summary meta.lastPlayWallClock", () => {
+    const s = strip(summaryNeBuf, (p) => delete p.wallclock);
+    expect(gameEndMs(s, "401872971", null, LOSS_END + MIN)).toEqual({ ms: LOSS_END, source: "meta" });
+    expect(loss(LOSS_END + 19 * MIN, s).state).toBe("post");
+    expect(loss(LOSS_END + 21 * MIN, s).state).toBe("none");
+  });
+
+  it("no wallclock at all (or no summary) -> kickoff + 3 h 15 m", () => {
+    const s = strip(summaryNeBuf, (p) => delete p.wallclock);
+    delete s.meta;
+    const kickoff = Date.parse("2026-10-04T17:00Z");
+    const fallbackEnd = kickoff + END_FALLBACK_S * 1000; // 20:15Z
+    expect(gameEndMs(s, "401872971", kickoff, LOSS_END)).toEqual({ ms: fallbackEnd, source: "fallback" });
+    for (const summary of [s, null]) {
+      expect(loss(fallbackEnd + 19 * MIN, summary).state).toBe("post");
+      expectNoGame(loss(fallbackEnd + 21 * MIN, summary));
+    }
+  });
+
+  it("the fallback end never ends the final before it starts: before kickoff + 3 h 15 m it counts as just ended", () => {
+    // KC @ BUF kicked off 01:20Z -> fallback end 04:35Z; the real game was over at 04:26.
+    expect(win(Date.parse("2026-11-27T04:30:00Z"), null).event?.id).toBe("401873082-final");
+    expect(win(Date.parse("2026-11-27T04:35:00Z") + 44 * MIN, null).event?.id).toBe("401873082-final-r2");
+    expect(win(Date.parse("2026-11-27T04:35:00Z") + 46 * MIN, null).state).toBe("none");
+  });
+
+  it("wallclocks before kickoff or in the future are ignored", () => {
+    const kickoff = Date.parse("2026-10-04T17:00Z");
+    const early = strip(summaryNeBuf, (p) => (p.wallclock = "2026-10-04T12:00:00Z"));
+    delete early.meta;
+    expect(gameEndMs(early, "401872971", kickoff, LOSS_END).source).toBe("fallback");
+    const future = strip(summaryNeBuf, (p) => (p.wallclock = "2026-10-05T12:00:00Z"));
+    expect(gameEndMs(future, "401872971", kickoff, LOSS_END + MIN)).toEqual({ ms: LOSS_END, source: "meta" });
+  });
+
+  it("no kickoff and no wallclock: the window counts as over (never sticks)", () => {
+    const sb = structuredClone(espnScoreboardLoss) as Json;
+    const ev = sb.events.find((e: Json) => e.id === "401872971");
+    delete ev.date;
+    delete ev.competitions[0].date;
+    expect(gameEndMs(undefined, "401872971", null, LOSS_END).source).toBe("unknown");
+    expect(loss(LOSS_END + MIN, null, sb).state).toBe("none");
+  });
+
+  it("morning after (and a reboot then): the normal rotation, not the final", () => {
+    for (const summary of [summaryKcBuf, null]) {
+      expectNoGame(win(Date.parse("2026-11-27T11:30:00Z"), summary)); // 6:30 AM ET
+    }
+    expectNoGame(loss(Date.parse("2026-10-05T10:30:00Z"), null));
+  });
+
+  it("the summary is fetched for a finished game only within 12 h of kickoff", () => {
+    const ev = espnScoreboardLoss.events.find((e: Json) => e.id === "401872971");
+    const kickoff = Date.parse("2026-10-04T17:00Z");
+    expect(wantPostSummary(ev, kickoff + 4 * 3_600_000)).toBe(true);
+    expect(wantPostSummary(ev, kickoff + 12 * 3_600_000)).toBe(false);
+    expect(wantPostSummary({}, kickoff)).toBe(true); // no kickoff: the summary is the only source
   });
 });

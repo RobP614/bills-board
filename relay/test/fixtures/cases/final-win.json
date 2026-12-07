@@ -1,5 +1,5 @@
 {
- "description": "Real post-game scoreboard KC 10 @ BUF 13 (Nov 26) + real team capture: WIN event, FINAL, poll 900.",
+ "description": "Real post-game scoreboard KC 10 @ BUF 13 (Nov 26) + real team capture + real summary trimmed to the last 4 plays (End of Game 04:26:07Z). 3m53s after the end: WIN event <game>-final, FINAL, poll 60.",
  "now": "2026-11-27T04:30:00Z",
  "scoreboard": {
   "week": {
@@ -328,7 +328,194 @@
    "slug": "buffalo-bills"
   }
  },
- "summary": null,
+ "summary": {
+  "header": {
+   "id": "401873082",
+   "competitions": [
+    {
+     "id": "401873082",
+     "date": "2026-11-27T01:20Z",
+     "status": {
+      "type": {
+       "id": "3",
+       "name": "STATUS_FINAL",
+       "state": "post",
+       "completed": true,
+       "description": "Final",
+       "detail": "Final",
+       "shortDetail": "Final"
+      },
+      "isTBDFlex": false
+     }
+    }
+   ]
+  },
+  "meta": {
+   "gp_topic": "gp-football-nfl-401873082",
+   "gameSwitcherEnabled": true,
+   "picker_topic": "picker-football-nfl",
+   "lastUpdatedAt": "2026-11-27T04:26:07Z",
+   "firstPlayWallClock": "2026-11-27T01:29:03Z",
+   "lastPlayWallClock": "2026-11-27T04:26:07Z",
+   "gameState": "post",
+   "syncUrl": "https://client.espncdn.com/fauxcast/stats/28/401873082/en/us/"
+  },
+  "drives": {
+   "previous": [
+    {
+     "id": "40187308221",
+     "team": {
+      "id": "2",
+      "abbreviation": "BUF"
+     },
+     "plays": [
+      {
+       "id": "4018730823960",
+       "sequenceNumber": "396000",
+       "type": {
+        "id": "59",
+        "text": "Field Goal Good",
+        "abbreviation": "FG"
+       },
+       "text": " T.Bass 57 yard field goal is GOOD, Center-R.Ferguson, Holder-T.Doman.",
+       "awayScore": 10,
+       "homeScore": 13,
+       "period": {
+        "number": 4
+       },
+       "clock": {
+        "displayValue": "0:00"
+       },
+       "scoringPlay": true,
+       "priority": false,
+       "modified": "2026-12-02T23:58Z",
+       "wallclock": "2026-11-27T04:26:07Z",
+       "teamParticipants": [
+        {
+         "team": {
+          "$ref": "http://sports.core.api.espn.pvt/v2/sports/football/leagues/nfl/seasons/2026/teams/2?lang=en&region=us"
+         },
+         "id": "2",
+         "statistics": {
+          "$ref": "http://sports.core.api.espn.pvt/v2/sports/football/leagues/nfl/events/401873082/competitions/401873082/plays/4018730823960/teams/2/statistics/1?lang=en&region=us"
+         },
+         "playStatistics": {
+          "$ref": "http://sports.core.api.espn.pvt/v2/sports/football/leagues/nfl/events/401873082/competitions/401873082/plays/4018730823960/teams/2/statistics/0?lang=en&region=us"
+         },
+         "order": 1,
+         "type": "offense"
+        },
+        {
+         "team": {
+          "$ref": "http://sports.core.api.espn.pvt/v2/sports/football/leagues/nfl/seasons/2026/teams/12?lang=en&region=us"
+         },
+         "id": "12",
+         "statistics": {
+          "$ref": "http://sports.core.api.espn.pvt/v2/sports/football/leagues/nfl/events/401873082/competitions/401873082/plays/4018730823960/teams/12/statistics/1?lang=en&region=us"
+         },
+         "playStatistics": {
+          "$ref": "http://sports.core.api.espn.pvt/v2/sports/football/leagues/nfl/events/401873082/competitions/401873082/plays/4018730823960/teams/12/statistics/0?lang=en&region=us"
+         },
+         "order": 2,
+         "type": "defense"
+        }
+       ],
+       "isPenalty": false,
+       "statYardage": 57,
+       "start": {
+        "down": 1,
+        "distance": 10,
+        "yardLine": 61,
+        "yardsToEndzone": 39,
+        "downDistanceText": "1st & 10 at KC 39",
+        "shortDownDistanceText": "1st & 10",
+        "possessionText": "KC 39",
+        "team": {
+         "id": "2"
+        }
+       },
+       "end": {
+        "down": -1,
+        "distance": 10,
+        "yardLine": 100,
+        "yardsToEndzone": 0,
+        "team": {
+         "id": "2"
+        }
+       },
+       "scoringType": {
+        "name": "field-goal",
+        "displayName": "Field Goal",
+        "abbreviation": "FG"
+       },
+       "isTurnover": false
+      },
+      {
+       "id": "4018730823980",
+       "sequenceNumber": "398000",
+       "type": {
+        "id": "66",
+        "text": "End of Game",
+        "abbreviation": "EG"
+       },
+       "text": "END GAME",
+       "awayScore": 10,
+       "homeScore": 13,
+       "period": {
+        "number": 4
+       },
+       "clock": {
+        "displayValue": "0:00"
+       },
+       "scoringPlay": false,
+       "priority": false,
+       "modified": "2026-12-02T23:58Z",
+       "wallclock": "2026-11-27T04:26:07Z",
+       "teamParticipants": [
+        {
+         "team": {
+          "$ref": "http://sports.core.api.espn.pvt/v2/sports/football/leagues/nfl/seasons/2026/teams/2?lang=en&region=us"
+         },
+         "id": "2",
+         "order": 1,
+         "type": "offense"
+        },
+        {
+         "team": {
+          "$ref": "http://sports.core.api.espn.pvt/v2/sports/football/leagues/nfl/seasons/2026/teams/12?lang=en&region=us"
+         },
+         "id": "12",
+         "order": 2,
+         "type": "defense"
+        }
+       ],
+       "isPenalty": false,
+       "statYardage": 0,
+       "start": {
+        "down": 0,
+        "distance": 0,
+        "yardLine": 35,
+        "yardsToEndzone": 0,
+        "team": {
+         "id": "2"
+        }
+       },
+       "end": {
+        "down": 0,
+        "distance": 10,
+        "yardLine": 35,
+        "yardsToEndzone": 65,
+        "team": {
+         "id": "2"
+        }
+       },
+       "isTurnover": false
+      }
+     ]
+    }
+   ]
+  }
+ },
  "expected": {
   "v": 1,
   "state": "post",
@@ -363,6 +550,6 @@
    "tv": "CBS",
    "kickoff": 1796592300
   },
-  "poll": 900
+  "poll": 60
  }
 }

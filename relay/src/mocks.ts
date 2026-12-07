@@ -9,6 +9,7 @@ import billsTdOld from "../test/fixtures/cases/bills-td-old.json";
 import billsXp from "../test/fixtures/cases/bills-xp.json";
 import byeWeek from "../test/fixtures/cases/bye-week.json";
 import finalLoss from "../test/fixtures/cases/final-loss.json";
+import finalOver from "../test/fixtures/cases/final-over.json";
 import finalWin from "../test/fixtures/cases/final-win.json";
 import halftime from "../test/fixtures/cases/halftime.json";
 import liveBillsBall from "../test/fixtures/cases/live-bills-ball.json";
@@ -42,6 +43,7 @@ export const MOCKS: Record<string, MockCase> = {
   "bills-xp": billsXp as MockCase,
   "bye-week": byeWeek as MockCase,
   "final-loss": finalLoss as MockCase,
+  "final-over": finalOver as MockCase,
   "final-win": finalWin as MockCase,
   "halftime": halftime as MockCase,
   "live-bills-ball": liveBillsBall as MockCase,

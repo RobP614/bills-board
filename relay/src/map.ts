@@ -13,6 +13,19 @@ export const EVENT_WINDOW_S = 240;
  */
 export const PAT_WINDOW_S = 600;
 
+/**
+ * After the game (SPEC §5 "Final"): the final is shown this long after the game ended, then the body looks like "no
+ * game" (state none). Loss, tie or unknown result: 20 min. Win: 45 min, with the WIN event replayed every
+ * WIN_REPLAY_S (ids "<game>-final", "-final-r1", "-final-r2").
+ */
+export const POST_LOSS_S = 20 * 60;
+export const POST_WIN_S = 45 * 60;
+export const WIN_REPLAY_S = 15 * 60;
+/** Last-resort game end when ESPN gives no usable wallclock: kickoff + 3 h 15 m (never sticks, never before kickoff). */
+export const END_FALLBACK_S = 3 * 3600 + 15 * 60;
+/** A finished game's summary (for its end time) is fetched only this long after kickoff; later the window is over anyway. */
+export const POST_SUMMARY_MAX_S = 12 * 3600;
+
 const BUF_ABBR = "BUF";
 const BUF_ID = "2";
 const HOUR_MS = 3_600_000;
@@ -21,8 +34,12 @@ const FUTURE_SKEW_S = 60;
 /** Plays without a wallclock only qualify if among this many most-recent plays. */
 const NO_WALLCLOCK_TAIL = 6;
 
-/** Seconds until the board polls again (SPEC §4 "Poll schedule"). `in` = 3 s: ~4,800 requests per board for a 4 h game. */
-const POLL = { in: 3, preSoon: 60, pre: 900, post: 900, none: 21600 } as const;
+/**
+ * Seconds until the board polls again (SPEC §4 "Poll schedule"). `in` = 3 s: ~4,800 requests per board for a 4 h game.
+ * `postWindow` = while the final is shown (so the switch to the normal rotation and each win replay land within a
+ * minute); `postOver` = a finished game after that window (body looks like "no game").
+ */
+const POLL = { in: 3, preSoon: 60, pre: 900, postWindow: 60, postOver: 900, none: 21600 } as const;
 
 const TAKEAWAY_RE = /interception|fumble recovery \(opponent\)|opp fumble recovery|fumble return/i;
 /**
@@ -564,6 +581,43 @@ function breakOf(p: LatestPlay | null): Brk | null {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Game end (post-game window)
+
+export type EndSource = "end-of-game" | "last-play" | "meta" | "fallback" | "unknown";
+
+/**
+ * When the game ended, from ESPN data (no stored state). Fallback chain: the summary's "End of Game" play wallclock ->
+ * the latest play wallclock -> summary `meta.lastPlayWallClock` -> kickoff + END_FALLBACK_S. A wallclock only counts if
+ * it is not before kickoff and not in the future (beyond FUTURE_SKEW_S). Null (source "unknown") only when there is
+ * neither a usable wallclock nor a kickoff time.
+ */
+export function gameEndMs(
+  summary: Json,
+  gameId: string,
+  kickoffMs: number | null,
+  nowMs: number,
+): { ms: number | null; source: EndSource } {
+  const ok = (ms: number | null): ms is number =>
+    ms !== null && ms <= nowMs + FUTURE_SKEW_S * 1000 && (kickoffMs === null || ms >= kickoffMs);
+  const plays = summaryPlaysBySeq(summary, gameId);
+  const eog = plays.filter((p) => /^end of game$/i.test(p.typeText.trim()) && ok(p.wallMs)).pop();
+  if (eog) return { ms: eog.wallMs, source: "end-of-game" };
+  let latest: number | null = null;
+  for (const p of plays) if (ok(p.wallMs) && (latest === null || p.wallMs > latest)) latest = p.wallMs;
+  if (latest !== null) return { ms: latest, source: "last-play" };
+  const meta = parseMs(summary?.meta?.lastPlayWallClock);
+  if (ok(meta)) return { ms: meta, source: "meta" };
+  if (kickoffMs !== null) return { ms: kickoffMs + END_FALLBACK_S * 1000, source: "fallback" };
+  return { ms: null, source: "unknown" };
+}
+
+/** Should the relay fetch the summary for this (post) game? Only while its end time can still matter. */
+export function wantPostSummary(ev: Json, nowMs: number): boolean {
+  const kickoffMs = parseMs(competitionOf(ev).date ?? ev?.date);
+  return kickoffMs === null || nowMs - kickoffMs < POST_SUMMARY_MAX_S * 1000;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Build
 
 /** Valid, neutral body used when there is no data at all (and as the base for state "none"). */
@@ -587,23 +641,27 @@ export function emptyResponse(nowMs: number): BillsResponse {
   };
 }
 
+/** "No game right now" (state none): the next game and our record. Bye week, and a finished game after its window. */
+function noGameResponse(nowMs: number, rec: string, next: GameInfo | null, poll: number): BillsResponse {
+  const out = emptyResponse(nowMs);
+  out.buf.rec = rec;
+  out.next = nextOut(next);
+  if (next) {
+    out.opp.abbr = next.oppAbbr;
+    out.opp.name = next.oppName;
+    out.home = next.home;
+  }
+  out.poll = poll;
+  return out;
+}
+
 export function buildBills(inputs: BillsInputs, nowMs: number): BillsResponse {
   const { scoreboard, team, schedule, summary } = inputs ?? ({} as BillsInputs);
   const out = emptyResponse(nowMs);
   const pick = findBufEvent(scoreboard, nowMs);
 
-  if (!pick) {
-    // Bye week / no game on this scoreboard: still show the next game and our record.
-    const next = findNextGame(team, schedule, null);
-    out.buf.rec = teamRecord(team);
-    out.next = nextOut(next);
-    if (next) {
-      out.opp.abbr = next.oppAbbr;
-      out.opp.name = next.oppName;
-      out.home = next.home;
-    }
-    return out;
-  }
+  // Bye week / no game on this scoreboard: still show the next game and our record.
+  if (!pick) return noGameResponse(nowMs, teamRecord(team), findNextGame(team, schedule, null), POLL.none);
 
   const { event, buf, opp } = pick;
   const comp = competitionOf(event);
@@ -661,11 +719,12 @@ export function buildBills(inputs: BillsInputs, nowMs: number): BillsResponse {
 
   // Next game
   const current = parseGame(event);
-  out.next = nextOut(state === "pre" && current ? current : findNextGame(team, schedule, gameId));
+  const nextGame = state === "pre" && current ? current : findNextGame(team, schedule, gameId);
+  out.next = nextOut(nextGame);
 
   // Poll interval
   if (state === "in") out.poll = POLL.in;
-  else if (state === "post") out.poll = POLL.post;
+  else if (state === "post") out.poll = POLL.postWindow;
   else {
     const kick = current?.kickoffMs;
     out.poll = kick !== undefined && kick - nowMs <= 3 * HOUR_MS ? POLL.preSoon : POLL.pre;
@@ -673,7 +732,17 @@ export function buildBills(inputs: BillsInputs, nowMs: number): BillsResponse {
 
   // Event
   if (state === "post") {
-    if (out.buf.score > out.opp.score) out.event = { id: `${gameId}-final`, type: "WIN" };
+    // Final for POST_LOSS_S (loss / tie) or POST_WIN_S (win) after the game ended, then "no game right now".
+    const win = out.buf.score > out.opp.score;
+    const kickoffMs = parseMs(comp.date ?? event?.date);
+    const end = gameEndMs(summary, gameId, kickoffMs, nowMs);
+    const elapsedS = end.ms === null ? Infinity : Math.max(0, (nowMs - end.ms) / 1000);
+    if (elapsedS >= (win ? POST_WIN_S : POST_LOSS_S)) return noGameResponse(nowMs, out.buf.rec, nextGame, POLL.postOver);
+    if (win) {
+      // bills_win at the end of the game and again every WIN_REPLAY_S: one id per bucket, so each plays once.
+      const r = Math.floor(elapsedS / WIN_REPLAY_S);
+      out.event = { id: r > 0 ? `${gameId}-final-r${r}` : `${gameId}-final`, type: "WIN" };
+    }
   } else if (state === "in") {
     out.event = summaryUsable(summary)
       ? eventFromSummary(summary, gameId, bufId, nowMs)

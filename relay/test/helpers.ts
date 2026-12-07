@@ -50,6 +50,11 @@ export function expectValidContract(r: BillsResponse): void {
     expect(r.event.id.length).toBeGreaterThan(0);
     expect(["TD", "XP", "2PT", "FG", "SAFETY", "TAKEAWAY", "WIN"]).toContain(r.event.type);
     if (r.event.type === "XP" || r.event.type === "2PT") expect(r.event.id).toMatch(/^\d+-pat$/);
+    // WIN: only while the final is shown (state post), one id per 15-min replay bucket.
+    if (r.event.type === "WIN") {
+      expect(r.event.id).toMatch(/^\d+-final(-r[12])?$/);
+      expect(r.state).toBe("post");
+    }
   }
   if (r.next !== null) {
     expect(Object.keys(r.next).sort()).toEqual(["day", "kickoff", "opp", "time", "tv"]);

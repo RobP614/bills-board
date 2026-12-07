@@ -107,6 +107,35 @@ describe("GET /bills", () => {
     expect(up.ttl[ESPN_URLS.team]).toBe(600);
   });
 
+  it("finished game: summary fetched (edge-cached 30 s) for the end time; final polls every 60 s, then the normal rotation", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const fin = caseByName("final-win"); // KC @ BUF, End of Game 2026-11-27T04:26:07Z
+    up.scoreboard = fin.scoreboard;
+    up.team = fin.team;
+    up.summary = fin.summary;
+    const summaryUrl = ESPN_URLS.summary("401873082");
+
+    vi.setSystemTime(new Date("2026-11-27T04:42:07Z")); // 16 min after the end
+    let body = (await (await get("/bills")).json()) as BillsResponse;
+    expectValidContract(body);
+    expect(body).toMatchObject({ state: "post", poll: 60, event: { id: "401873082-final-r1", type: "WIN" } });
+    expect(up.ttl[summaryUrl]).toBe(30);
+
+    _resetMemory();
+    await caches.default.delete(FRESH_KEY);
+    vi.setSystemTime(new Date("2026-11-27T05:12:07Z")); // 46 min after the end
+    body = (await (await get("/bills")).json()) as BillsResponse;
+    expect(body).toMatchObject({ state: "none", poll: 900, event: null, next: { opp: "AT PATRIOTS" } });
+
+    _resetMemory();
+    await caches.default.delete(FRESH_KEY);
+    up.calls = [];
+    vi.setSystemTime(new Date("2026-11-27T13:30:00Z")); // > 12 h after kickoff: no summary fetch at all
+    body = (await (await get("/bills")).json()) as BillsResponse;
+    expect(body).toMatchObject({ state: "none", poll: 900, event: null });
+    expect(up.calls).not.toContain(summaryUrl);
+  });
+
   it("fresh cache window is 1 s", () => {
     expect(FRESH_TTL_S).toBe(1);
   });
@@ -238,7 +267,7 @@ describe("GET /bills?mock=", () => {
   it("?mock=list returns the names", async () => {
     const body = (await (await get("/bills?mock=list")).json()) as { mocks: string[] };
     expect(body.mocks).toContain("bills-td");
-    expect(body.mocks).toHaveLength(24);
+    expect(body.mocks).toHaveLength(25);
   });
 
   it("unknown mock -> 404 JSON listing available names", async () => {
