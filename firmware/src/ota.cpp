@@ -30,6 +30,8 @@ static RollbackGate gate;
 static int jitterS = 0;                 // this boot's random 0..45 min after 03:00
 static int lastDoneNight = 0;           // YYYYMMDD of the last night whose check completed
 static int64_t lastFailedAttempt = 0;   // epoch of the last failed check tonight (retry gate), 0 = none
+static uint32_t nextNowCheckMs = 0;     // millis() of the next update-now check (every 5 min + jitter)
+static OtaAttempts nowDlFails;          // RAM only: update-now downloads that failed this boot, per version
 static volatile bool checkRequested = false;
 static volatile bool checkForce = false;
 static volatile bool updating = false;
@@ -303,7 +305,10 @@ static DlResult downloadAndFlash(const OtaManifest &m) {
 // ---------------------------------------------------------------- one check
 enum class CheckResult : uint8_t { UpToDate, Skipped, NetFail, Rejected };
 
-static CheckResult runCheck(bool force, bool manual) {
+// `updateNow`: the 5-minute check for the owner's switch (manifest now:true). Without the flag it only logs; with it
+// the install skips the night window and the game / kickoff guards (otaDecideNow), like "u!" but never past the
+// attempt limit.
+static CheckResult runCheck(bool force, bool manual, bool updateNow = false) {
   if (!netConnected()) {
     setResult("no WiFi: cannot check");
     return CheckResult::NetFail;
@@ -319,6 +324,20 @@ static CheckResult runCheck(bool force, bool manual) {
   if (me != ManifestError::None) {
     setResult("manifest rejected: %s", manifestErrorName(me));
     return CheckResult::Rejected;
+  }
+  OtaNowContext nc;
+  if (updateNow) {
+    nc.currentVersion = FW_VERSION;
+    nc.failedAttempts = otaAttemptCount(nvsGetAttempts(), m.version);
+    nc.downloadFailures = otaAttemptCount(nowDlFails, m.version);
+    nc.pendingVerify = gate.pending();
+    nc.lastPollGood = true;   // provisional: judged again after this cycle's poll below
+    const OtaVerdict pre = otaDecideNow(m, nc);
+    if (pre != OtaVerdict::Update) {   // the common case every 5 min: log only, keep the nightly result for "v"
+      Serial.printf("ota: update-now check: %s has %s%s: %s\n", BB_CHANNEL, m.version, m.now ? " (now)" : "",
+                    pre == OtaVerdict::UpToDate ? "up to date" : otaVerdictName(pre));
+      return pre == OtaVerdict::UpToDate ? CheckResult::UpToDate : CheckResult::Skipped;
+    }
   }
   if (!semverIsNewer(m.version, FW_VERSION)) {
     setResult("up to date (running %s, %s channel has %s)", FW_VERSION, BB_CHANNEL, m.version);
@@ -353,7 +372,8 @@ static CheckResult runCheck(bool force, bool manual) {
   c.nextKickoff = have ? s.nextKickoff : 0;
   c.now = netClockPlausible() ? (int64_t)time(nullptr) : (have ? s.ts : 0);
   c.force = force;
-  const OtaVerdict v = otaDecide(m, c);
+  nc.lastPollGood = pollGood;
+  const OtaVerdict v = updateNow ? otaDecideNow(m, nc) : otaDecide(m, c);
   if (v == OtaVerdict::UpToDate) {
     setResult("up to date (running %s, %s channel has %s)", FW_VERSION, BB_CHANNEL, m.version);
     return CheckResult::UpToDate;
@@ -363,8 +383,9 @@ static CheckResult runCheck(bool force, bool manual) {
     return v == OtaVerdict::SkipPollFailed ? CheckResult::NetFail : CheckResult::Skipped;   // poll failed: retry tonight
   }
 
-  setResult("updating %s -> %s%s", FW_VERSION, m.version, force ? " (forced)" : "");
+  setResult("updating %s -> %s%s", FW_VERSION, m.version, force ? " (forced)" : updateNow ? " (owner update-now)" : "");
   const DlResult r = downloadAndFlash(m);
+  if (r != DlResult::Ok && updateNow) otaAttemptRecord(nowDlFails, m.version);   // 3 strikes: stop until reboot
   if (r == DlResult::Ok) {
     // Count this install BEFORE rebooting into it: if the new image never validates (rollback, crash loop) the
     // old image sees the count and gives up on this version after OTA_MAX_ATTEMPTS.
@@ -394,17 +415,26 @@ static void otaTask(void *) {
       continue;
     }
     if (gate.pending()) continue;   // still proving the image we just booted: no new update yet
-    if (!netConnected() || !netClockPlausible()) continue;
-    const int64_t now = (int64_t)time(nullptr);
-    if (!otaCheckDue(now, jitterS, lastDoneNight, lastFailedAttempt)) continue;
-    Serial.printf("ota: nightly check (03:00 + %d min)\n", jitterS / 60);
-    const CheckResult r = runCheck(false, false);
-    if (r == CheckResult::NetFail) {
-      lastFailedAttempt = now;   // try again in 10 min, until 04:30 ET, then give up for the night
-    } else {
-      lastFailedAttempt = 0;
-      lastDoneNight = otaNightKey(now);   // done for tonight, whatever the outcome (retry next night)
-      nvsPutNight(lastDoneNight);
+    if (!netConnected()) continue;
+    if (netClockPlausible()) {
+      const int64_t now = (int64_t)time(nullptr);
+      if (otaCheckDue(now, jitterS, lastDoneNight, lastFailedAttempt)) {
+        Serial.printf("ota: nightly check (03:00 + %d min)\n", jitterS / 60);
+        const CheckResult r = runCheck(false, false);
+        if (r == CheckResult::NetFail) {
+          lastFailedAttempt = now;   // try again in 10 min, until 04:30 ET, then give up for the night
+        } else {
+          lastFailedAttempt = 0;
+          lastDoneNight = otaNightKey(now);   // done for tonight, whatever the outcome (retry next night)
+          nvsPutNight(lastDoneNight);
+        }
+        continue;
+      }
+    }
+    // Owner's update-now switch: every 5 min + jitter, any time of day, but only once the latest /bills poll was good.
+    if ((int32_t)(millis() - nextNowCheckMs) >= 0 && relayStatus().lastOk) {
+      nextNowCheckMs = millis() + otaNowCheckDelayMs(esp_random());
+      runCheck(false, false, true);
     }
   }
 }
@@ -413,6 +443,7 @@ static void otaTask(void *) {
 void otaBegin() {
   jitterS = otaPickJitter(esp_random());
   lastDoneNight = nvsGetNight();
+  nextNowCheckMs = millis() + otaNowCheckDelayMs(esp_random());
 
   const esp_partition_t *run = esp_ota_get_running_partition();
   esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
@@ -473,4 +504,8 @@ void otaPrintInfo() {
   Serial.printf("last check: %s%s\n", res, resMs ? (String(" (") + String((millis() - resMs) / 1000) + " s ago)").c_str() : "");
   Serial.printf("schedule: nightly 03:00 ET + %d min (random this boot), last completed night %d, manifest %s\n",
                 jitterS / 60, lastDoneNight, OTA_MANIFEST_URL);
+  const int32_t nowIn = (int32_t)(nextNowCheckMs - millis());
+  Serial.printf("update-now check: next in %d s (every %u min + jitter, after a good /bills)%s\n",
+                nowIn > 0 ? (int)(nowIn / 1000) : 0, (unsigned)(OTA_NOW_INTERVAL_MS / 60000),
+                nowDlFails.count ? (String(", failed downloads: ") + nowDlFails.version + " x" + String(nowDlFails.count)).c_str() : "");
 }
