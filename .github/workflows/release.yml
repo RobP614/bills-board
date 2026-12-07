@@ -123,6 +123,8 @@ jobs:
             cat "$1.json"
           }
           # beta always follows the newest tag (so the dev board also takes stable releases); stable only follows releases.
+          # The manifests are written WITHOUT `now` on purpose: a new release resets the owner's update-now switch
+          # (update-now.yml), so it never carries over to a later version.
           manifest beta firmware-beta.bin
           gh release upload channels beta.json --clobber
           if [[ "$PRERELEASE" != "true" ]]; then
