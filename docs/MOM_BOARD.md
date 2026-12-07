@@ -41,7 +41,10 @@ setup page by itself after 3 minutes.)
 - **Game on:** the live score with quarter and clock, with the down and distance flashing in now and then. A red bar flashes
   "RED ZONE" when the Bills are close to scoring. Touchdown, field goal, safety and turnover animations play once each.
 - **Halftime:** the score with HALFTIME.
-- **After the game:** the final score with a green W or a grey L and the Bills' record, until 6 AM the next morning.
+- **After the game:** the final score with a green W or a grey L and the Bills' record. After a loss it stays for 20
+  minutes; after a win for 45 minutes, and the "BILLS WIN!" fireworks play when the game ends and again about 15 and 30
+  minutes later. Then the board goes back to its usual screens (the countdown to the next game or the "GO BILLS" clock).
+  Unplugging it in between does not replay the fireworks.
 - **Game week (kickoff within 3 weeks):** a countdown to the next game ("2 DAYS", and under a day "14:05:33") with the
   opponent, the date, the kickoff time and the TV channel taking turns, alternating with the "GO BILLS" clock.
 - **Game day (from 8 AM):** a red GAME DAY bar with the countdown to kickoff.

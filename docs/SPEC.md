@@ -71,7 +71,24 @@ after a reboot.
 - `TAKEAWAY`: opponent play with "Interception" or "Fumble" where BUF gains possession. Carries an optional
   `kind`: `"INT"` for interception play types, `"FUMBLE"` for fumble recoveries/returns (additive field, owner
   approved). Boards must tolerate `kind` missing (older relay) and then use the generic wording "TAKEAWAY".
-- `WIN`: state `post` and BUF score > opp score (id = game id + "-final").
+- `WIN`: state `post` and BUF score > opp score, during the 45-minute post-game window (below). One id per 15-minute
+  bucket after the game's end: `<game id>-final` (0-15 min), `<game id>-final-r1` (15-30), `<game id>-final-r2`
+  (30-45), so `bills_win` plays at the end of the game and again at about 15 and 30 minutes. Each id is sent for its
+  whole bucket; the board plays a new id once and persists the last played id, so a reboot inside a bucket does not
+  replay it (a board switched on mid-bucket plays it once). No `EVENT_WINDOW_S` age limit applies (that is for live
+  plays).
+
+**Post-game window (stateless, owner rule 2026-12-06):** a finished game (`post`) shows the final only for a while
+after the game ended: **loss, tie or unknown result 20 min, win 45 min**. After that the relay sends the "no game right
+now" body, the same shape as a bye week: `state` `none`, `next` (the next game), `buf.rec` (the record after the game),
+`opp.abbr`/`name`/`home` from the next game, `event` null. Every firmware then shows its normal rotation (next-game
+countdown / GO BILLS clock / offseason). The game end comes from ESPN data (fallback chain, first usable wins): the
+summary's `End of Game` play wallclock -> the latest play wallclock -> summary `meta.lastPlayWallClock` -> **kickoff + 3 h
+15 m**. A wallclock before kickoff or more than 60 s in the future is ignored; before the computed end the final counts
+as just ended, so the window always runs its full length once the game is final. No kickoff and no wallclock (never
+seen): the window counts as over. For this the relay fetches the summary of a `post` game too (`cf.cacheTtl` 30 s), but
+only within 12 h of kickoff (later the window is over by any measure and the fallback says so). This replaces the old
+"final until 6 AM next day", including its reboot quirk (a reboot the morning after re-showed the final until 6 AM).
 
 **Red zone (stateless):** `situation.isRedZone` and BUF possession, unless the drive is already over: ESPN keeps
 `isRedZone`/`possession` until the next possession is logged. An empty or missing `situation.possessionText` means
@@ -97,7 +114,8 @@ halftime; omitted otherwise. Values:
 Boards treat a missing or unknown `brk` as none; older boards ignore the field.
 
 **Poll schedule:** `in` → 3 s; game day `pre` within 3 h → 60 s; `pre` otherwise → 15 min;
-`post` → 15 min; `none` → 6 h. The relay caches `/bills` for 1 s (Cache API + isolate memory, `cache-control:
+`post` while the final is shown → 60 s (the switch to the rotation and each win replay land within a minute); a finished
+game after its window (sent as `none`) → 15 min; `none` otherwise (bye week) → 6 h. The relay caches `/bills` for 1 s (Cache API + isolate memory, `cache-control:
 max-age=1`) and fetches the ESPN scoreboard and summary with `cf.cacheTtl` 1 (team 600 s, schedule 3600 s), so a 3 s
 live poll sees a new play within ~1-4 s of ESPN posting it. The board clamps `poll` to 3 s .. 6 h. Request budget
 (Workers free plan, 100k requests/day): one board at 3 s is ~4,800 requests for a 4-hour game (two boards ~9,600; a
@@ -135,7 +153,7 @@ Fonts are in `tools/mockups/font_big.py`: **B8** 5x8 text (I is 4 wide, M/W 7, N
 | Stoppage label | `in` + `brk` (not red zone): the status line alternates the clock line (4 s) with a label (3 s) instead of the down line: "TV BREAK" white on a DGRAY bar (`tv`), "TIMEOUT" white on the calling team's header color at 35% (`to_buf` Bills blue, `to_opp` the relay's opponent color, like the header bar), "2 MIN WARN" yellow (`2min`), "END 1ST" / "END 3RD" / "END 4TH" yellow (`end1`/`end3`/`end4`), no bar for the yellow ones. Priority in a live game: halftime > stale clock (section 7) > red zone > stoppage label > clock / down. Missing or unknown `brk` = no label | live_brk_tv.png, live_brk_to_buf.png, live_brk_to_opp.png, live_brk_2min.png, live_brk_endq.png; live_brk_*_cycle.gif (clock / label timing) |
 | Red zone | `in` + redzone: 2-px red rails x0-1 / x62-63 over the score band; bottom alternates "RED ZONE" (white on red bar y23-31, 0.7 s) with the down line "1ST AND 10" (1.3 s) | redzone.gif |
 | Halftime | q = HALF: header + scores, "HALFTIME" yellow on the status line (no clock) | halftime.png |
-| Final win / loss | `post` until 6 AM next day: header (timeouts dark), scores (loser's score gray), status "W 10-3" green / "L 9-4" gray (record). "FINAL" is implied by W/L (no room to alternate in a still) | final_win.png / final_loss.png |
+| Final win / loss | `post` (the relay sends it for 20 min after a loss / tie, 45 min after a win, section 4; then `none`, so the normal rotation; the firmware's own 06:00-next-day cutoff is only a backstop for an older relay): header (timeouts dark), scores (loser's score gray), status "W 10-3" green / "L 9-4" gray (record). "FINAL" is implied by W/L (no room to alternate in a still) | final_win.png / final_loss.png |
 | Next game (countdown) | `pre` before game day and kickoff <= 21 days: split header "BUF" / "AT NE" (or "VS NE") at 35%; B12 yellow countdown y11-22: **"2 DAYS"** (B12 count + B8 "DAYS", "DAY" for 1; owner pick 2026-12-03), and under 24 h B12 "14:05:33" ticking each second; 2-digit days fit ("13 DAYS"). Bottom line (B8, y24) rotates ~3 s each: "SUN 12/6" (white) / "4:25 PM" (yellow) / "ON CBS" (white; `next.tv`, relay prefers a TV network over streaming). | next_game.png (day) / next_game_time.png / next_game_tv.png; next_game_cd2_lt24.png (under 24 h); next_game_cd2_13d.png |
 | Game day | `pre` and game day (from 8 AM): red title bar "GAME DAY", countdown B12 yellow (y11), "AT NE"/"VS NE" white y24 | gameday.png |
 | Off-season clock | no next game, or kickoff > 21 days away: "GO BILLS" (GO red, BILLS blue, B8) over a 2-px red/blue divider, local 12-hour time in B12 with B8 "PM"/"AM" (no leading zero, e.g. "7:42 PM"). Time from NTP, fallback relay `ts` (converted to ET). (owner pick 2026-12-03) | offseason.png |
@@ -163,7 +181,7 @@ Status line B8 y24-31: quarter (yellow, left) + clock (white, right) for ~4 s, t
 `extra_point.gif` (goalposts, ball, +1, ~1.4 s, ends on live), `two_point.gif` (2 PT / GOOD, +2, ~1.5 s, ends on live),
 `field_goal.gif` (2-px goalposts, ball, GOOD!, +3), `safety.gif` (SAFETY, +2), `takeaway.gif` (TURNOVER flash,
 then "PICKED OFF", "FUMBLE" or generic "TAKEAWAY" by `event.kind`, + "BILLS BALL"), `bills_win.gif` (2-px
-fireworks, BILLS WIN!, ends on final_win). Confetti is 2x2. The firmware plays these from data generated by
+fireworks, BILLS WIN!, ends on final_win; plays at the end of a win and again at about 15 and 30 min, section 4). Confetti is 2x2. The firmware plays these from data generated by
 `firmware/tools/gen_anims.py`; the last frame of touchdown, extra_point, two_point and bills_win is drawn live from the current state.
 
 ## 6. Colors (LED-tuned; deep brand colors look muddy on HUB75)

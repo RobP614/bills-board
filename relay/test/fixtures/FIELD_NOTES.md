@@ -12,6 +12,7 @@ Real captures in this folder (`*-raw.json`, unmodified):
 | `espn-summary-ne-buf-401872971-raw.json` | Past BUF loss vs NE. |
 | `espn-scoreboard-20261004-loss-raw.json` | Scoreboard in `post` state, NE 29 @ BUF 26. |
 | `espn-scoreboard-20261126-win-raw.json` | Scoreboard in `post` state, KC 10 @ BUF 13. |
+| `espn-summary-kc-buf-401873082-raw.json` | Summary for that KC @ BUF win (fetched 2026-12-06, post): walk-off FG 04:26:07Z, then `End of Game`. |
 | `espn-live-401873105-<hhmmss>-scoreboard.json` / `-summary.json` | **Live** BUF @ NE, 2026-12-06 (local time in the name, EST): 183104 Bills TD just on the scoreboard, 183137 Official Timeout (summary has the TD, no try yet), 183445 try appended + Kickoff, 184604 End Period (scoreboard only). Trimmed: scoreboard = the BUF event only; summary = `header`, `drives`, `scoringPlays`. |
 
 ## Differences from SPEC §3 (mapping changes, contract unchanged)
@@ -68,3 +69,11 @@ Real captures in this folder (`*-raw.json`, unmodified):
     15:00 (`period` 4). Summary plays carry `period.number`; the scoreboard lastPlay has no period (use the text).
 19. **Between possessions:** right after a TD the scoreboard had `possession` null (then BUF again), `isRedZone` true
     and no `possessionText` / `shortDownDistanceText` until the kickoff was logged.
+20. **Game end time (post-game window):** the scoreboard has **no end time** for a finished game (`status` = `STATUS_FINAL`,
+    `completed`, clock 0:00; `startDate` = kickoff, no `endDate`; `situation` absent). The summary has it: the last play is
+    `End of Game` (period 4, clock 0:00) with the **same wallclock as the final snap** (NE @ BUF 401872971: Rush and End of
+    Game both 20:11:48Z; KC @ BUF 401873082: FG and End of Game both 04:26:07Z), and `meta.lastPlayWallClock` /
+    `meta.lastUpdatedAt` carry the same time (`meta.firstPlayWallClock` is the opening kickoff). Plays' `modified` is
+    unrelated (days later, minute precision). Real game lengths, kickoff to End of Game: 3 h 12 m (401872971), 3 h 06 m (401873082),
+    3 h 18 m (BUF @ HOU 401872660, 17:00Z -> 20:18:13Z), so kickoff + 3 h 15 m is a sane last resort (only a few minutes
+    off; an overtime game without a summary would lose part of its window).

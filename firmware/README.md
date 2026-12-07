@@ -48,7 +48,8 @@ Good to know:
   (clamped 3 s to 6 h). Errors back off 10, 20, 40, 60 s (capped) and the last good data stays on screen.
 - Time: NTP (`EST5EDT`); if NTP is not reachable the clock is set from the relay's `ts`.
 - Screens: live (quarter + clock for 4 s, then the down line for 2 s), halftime, final win / loss
-  (held until 06:00 Eastern the day after the game ended), next game, game day, off-season clock,
+  (while the relay sends `post`: 20 min after a loss, 45 min after a win, then it sends `none`; the board's own
+  06:00-Eastern-next-day cutoff is only a backstop), next game, game day, off-season clock,
   JOIN WIFI, NO INTERNET, and the crash-fallback SAFE MODE screen. Football shows the team with the ball, timeouts
   come from the relay.
 - Red zone (`redzone` true): the red rails stay on and the bottom line alternates the red "RED ZONE" bar (0.7 s)
