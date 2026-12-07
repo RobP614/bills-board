@@ -18,7 +18,7 @@ npm run deploy      # wrangler deploy (needs `npx wrangler login` once)
 |---|---|
 | `GET /bills` | Current state per SPEC §4. Cached 1 s (Cache API); on ESPN failure returns the last good body with `"stale": true`, or a minimal `state:"none"` body. Always HTTP 200. |
 | `GET /bills?mock=<name>` | Dev only: a bundled fixture run through the real mapping. `?mock=list` lists names. Unknown name -> 404 JSON. |
-| `GET /firmware/beta.json`, `/firmware/stable.json` | `{version, url, sha256}`: the manifest CI wrote to the GitHub release tagged `channels` (validated, cached 300 s, `x-relay-cache: channels`); on any failure or invalid body the fallback built from the `FW_*` vars in `wrangler.toml` (`x-relay-cache: fallback`, empty sha so boards ignore it). Never 5xx. |
+| `GET /firmware/beta.json`, `/firmware/stable.json` | `{version, url, sha256[, now]}`: the manifest CI wrote to the GitHub release tagged `channels` (validated, cached 60 s, `x-relay-cache: channels`; an optional `now: true` is passed through, any other `now` is dropped); on any failure or invalid body the fallback built from the `FW_*` vars in `wrangler.toml` (`x-relay-cache: fallback`, empty sha so boards ignore it). Never 5xx. |
 | `GET /` | Pointer to the above. |
 
 Mock names = files in `test/fixtures/cases/` (`bills-td`, `redzone`, `halftime`, `final-win`, ...).

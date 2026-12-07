@@ -296,12 +296,23 @@ describe("GET /firmware/:channel.json", () => {
     );
     const res = await get("/firmware/beta.json");
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("max-age=300");
+    expect(res.headers.get("cache-control")).toBe("max-age=60");
     expect(res.headers.get("x-relay-cache")).toBe("channels");
     expect(await res.json()).toEqual(manifest());
     expect(calls).toHaveLength(1);
     expect(calls[0].init?.redirect).toBe("follow");
-    expect((calls[0].init as { cf?: { cacheTtl?: number } }).cf?.cacheTtl).toBe(300);
+    expect((calls[0].init as { cf?: { cacheTtl?: number } }).cf?.cacheTtl).toBe(60);
+  });
+
+  it("passes the owner's update-now switch through only when it is exactly true", async () => {
+    stubChannels(() => Response.json(manifest({ now: true })));
+    expect(await (await get("/firmware/beta.json")).json()).toEqual({ ...manifest(), now: true });
+    for (const now of [false, "true", 1, null, {}, [true]]) {
+      stubChannels(() => Response.json(manifest({ now })));
+      const res = await get("/firmware/beta.json");
+      expect(res.headers.get("x-relay-cache"), JSON.stringify(now)).toBe("channels"); // still a valid manifest
+      expect(await res.json(), JSON.stringify(now)).toEqual(manifest());
+    }
   });
 
   it("stable reads stable.json; the channels repo comes from FW_REPO; sha is lowercased; extra fields dropped", async () => {

@@ -77,16 +77,19 @@ interface FirmwareManifest {
   version: string;
   url: string;
   sha256: string;
+  /** Owner's "update now" switch (SPEC §7): present only when exactly true. Old boards ignore it. */
+  now?: true;
 }
 
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z.-]+)?$/;
 const SHA256_RE = /^[0-9a-fA-F]{64}$/;
 const MANIFEST_TIMEOUT_MS = 5000;
 
-/** Manifest shape the board relies on: semver version, https github.com url, 64-hex sha256. null if invalid. */
+/** Manifest shape the board relies on: semver version, https github.com url, 64-hex sha256. null if invalid.
+ *  `now` is passed through only when it is exactly `true`; any other value (and every other field) is dropped. */
 function validManifest(x: unknown): FirmwareManifest | null {
   if (!x || typeof x !== "object") return null;
-  const { version, url, sha256 } = x as Record<string, unknown>;
+  const { version, url, sha256, now } = x as Record<string, unknown>;
   if (typeof version !== "string" || version.length > 64 || !SEMVER_RE.test(version)) return null;
   if (typeof sha256 !== "string" || !SHA256_RE.test(sha256)) return null;
   if (typeof url !== "string" || url.length > 299) return null;
@@ -97,7 +100,7 @@ function validManifest(x: unknown): FirmwareManifest | null {
     return null;
   }
   if (u.protocol !== "https:" || u.hostname !== "github.com") return null;
-  return { version, url, sha256: sha256.toLowerCase() };
+  return { version, url, sha256: sha256.toLowerCase(), ...(now === true ? { now: true as const } : {}) };
 }
 
 /** CI writes <channel>.json to the "channels" release; null on any failure or invalid body. */
@@ -109,7 +112,7 @@ async function fetchChannelManifest(channel: "beta" | "stable", env: Env): Promi
       signal: ctrl.signal,
       redirect: "follow", // release assets 302 to a CDN host
       headers: { accept: "application/json" },
-      cf: { cacheTtl: 300, cacheEverything: true },
+      cf: { cacheTtl: 60, cacheEverything: true }, // short: an "update now" flip reaches boards within ~2 min
     });
     if (!res.ok) return null;
     return validManifest(JSON.parse(await res.text()));
@@ -131,7 +134,7 @@ function fallbackManifest(channel: "beta" | "stable", env: Env): FirmwareManifes
 /** Never 5xx: the channels-release manifest when valid, else the vars-based one (which the board rejects if its sha is empty). */
 async function handleFirmware(channel: "beta" | "stable", env: Env): Promise<Response> {
   const manifest = await fetchChannelManifest(channel, env);
-  if (manifest) return json(manifest, 200, "max-age=300", "channels");
+  if (manifest) return json(manifest, 200, "max-age=60", "channels");
   return json(fallbackManifest(channel, env), 200, "max-age=60", "fallback");
 }
 
