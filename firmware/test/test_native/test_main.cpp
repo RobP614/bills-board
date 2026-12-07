@@ -1864,6 +1864,113 @@ static void test_ota_attempt_counter() {
   TEST_ASSERT_EQUAL(1, otaAttemptCount(a, "0.2.1"));
 }
 
+// ---- owner "update now" switch ----------------------------------------------------------------------
+static void test_manifest_now_flag() {
+  char json[400];
+  OtaManifest m;
+  const char *fmt = "{\"version\":\"1.0.0\",\"url\":\"https://x.example/f.bin\",\"sha256\":\"%s\"%s}";
+  snprintf(json, sizeof json, fmt, GOOD_SHA, "");
+  TEST_ASSERT_EQUAL(ManifestError::None, manifestOf(json, &m));
+  TEST_ASSERT_FALSE(m.now);   // absent = nightly only
+  snprintf(json, sizeof json, fmt, GOOD_SHA, ",\"now\":true");
+  TEST_ASSERT_EQUAL(ManifestError::None, manifestOf(json, &m));
+  TEST_ASSERT_TRUE(m.now);
+  // only the JSON boolean true counts; anything else is ignored and the manifest stays valid
+  const char *notNow[] = {",\"now\":false", ",\"now\":\"true\"", ",\"now\":1", ",\"now\":null", ",\"now\":{}", ",\"now\":[true]"};
+  for (const char *extra : notNow) {
+    snprintf(json, sizeof json, fmt, GOOD_SHA, extra);
+    m.now = true;
+    TEST_ASSERT_EQUAL_MESSAGE(ManifestError::None, manifestOf(json, &m), extra);
+    TEST_ASSERT_FALSE_MESSAGE(m.now, extra);
+  }
+}
+
+static OtaNowContext nowCtx() {
+  OtaNowContext c;
+  c.currentVersion = "0.4.0-beta.2";
+  c.lastPollGood = true;
+  return c;
+}
+
+static OtaManifest urgent(const char *version) {
+  OtaManifest m = manifestVer(version);
+  m.now = true;
+  return m;
+}
+
+static void test_ota_decide_now() {
+  OtaNowContext c = nowCtx();
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecideNow(urgent("0.4.0-beta.3"), c));
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecideNow(urgent("0.4.0"), c));
+  // no flag: nothing happens outside the nightly path
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipNotUrgent, otaDecideNow(manifestVer("0.4.0-beta.3"), c));
+  // same or older version: never (re)installed, flag or not
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecideNow(urgent("0.4.0-beta.2"), c));
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecideNow(urgent("0.4.0-beta.1"), c));
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecideNow(urgent("0.3.9"), c));
+  // pending verify: let the running image prove itself first
+  c.pendingVerify = true;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipPendingVerify, otaDecideNow(urgent("0.4.0-beta.3"), c));
+  c = nowCtx();
+  // the attempt limit is NOT ignored (unlike u!)
+  c.failedAttempts = OTA_MAX_ATTEMPTS - 1;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecideNow(urgent("0.4.0-beta.3"), c));
+  c.failedAttempts = OTA_MAX_ATTEMPTS;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipTooManyFailures, otaDecideNow(urgent("0.4.0-beta.3"), c));
+  c = nowCtx();
+  c.downloadFailures = OTA_NOW_MAX_DL_FAILS - 1;
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecideNow(urgent("0.4.0-beta.3"), c));
+  c.downloadFailures = OTA_NOW_MAX_DL_FAILS;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipDownloadFailures, otaDecideNow(urgent("0.4.0-beta.3"), c));
+  c = nowCtx();
+  c.lastPollGood = false;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipPollFailed, otaDecideNow(urgent("0.4.0-beta.3"), c));
+  // the guards otaDecide applies at night do not exist here: OtaNowContext has no game state or kickoff by design,
+  // and the nightly decision for the same board mid-game still says no
+  OtaContext night = idleCtx();
+  night.currentVersion = "0.4.0-beta.2";
+  night.state = GameState::In;
+  TEST_ASSERT_EQUAL(OtaVerdict::SkipInGame, otaDecide(urgent("0.4.0-beta.3"), night));
+}
+
+// A version that keeps rolling back is installed at most OTA_MAX_ATTEMPTS times, then the switch is ignored;
+// a successful install ends it (same version); a newer flagged version starts again.
+static void test_ota_now_cannot_loop() {
+  OtaAttempts nvs;
+  const OtaManifest m = urgent("0.4.0-beta.3");
+  int installs = 0;
+  for (int cycle = 0; cycle < 10; cycle++) {
+    OtaNowContext c = nowCtx();   // old image, booted again after each rollback: valid, not pending
+    c.failedAttempts = otaAttemptCount(nvs, m.version);
+    if (otaDecideNow(m, c) != OtaVerdict::Update) break;
+    otaAttemptRecord(nvs, m.version);   // counted before the reboot; the new image then never validates
+    installs++;
+  }
+  TEST_ASSERT_EQUAL(OTA_MAX_ATTEMPTS, installs);
+
+  // the new image boots pending verify: no second urgent install while it proves itself
+  OtaNowContext c = nowCtx();
+  c.currentVersion = "0.4.0-beta.3";
+  c.pendingVerify = true;
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecideNow(m, c));
+  // validated (counter cleared): the flag stays in the manifest but the version is no longer newer
+  otaAttemptClear(nvs);
+  c.pendingVerify = false;
+  TEST_ASSERT_EQUAL(OtaVerdict::UpToDate, otaDecideNow(m, c));
+  // a newer flagged version starts again at 0
+  c.failedAttempts = otaAttemptCount(nvs, "0.4.0-beta.4");
+  TEST_ASSERT_EQUAL(OtaVerdict::Update, otaDecideNow(urgent("0.4.0-beta.4"), c));
+}
+
+static void test_ota_now_check_interval() {
+  TEST_ASSERT_EQUAL_UINT32(5UL * 60 * 1000, otaNowCheckDelayMs(0));
+  TEST_ASSERT_EQUAL_UINT32(5UL * 60 * 1000 + 60000, otaNowCheckDelayMs(60000));
+  for (uint32_t r : {1u, 12345u, 60001u, 0xFFFFFFFFu}) {
+    const uint32_t d = otaNowCheckDelayMs(r);
+    TEST_ASSERT_TRUE(d >= OTA_NOW_INTERVAL_MS && d <= OTA_NOW_INTERVAL_MS + OTA_NOW_JITTER_MAX_MS);
+  }
+}
+
 static void test_poll_backoff_cap_when_pending_verify() {
   // normal: 10, 20, 40, then capped at 60 s so a recovered network is noticed within a minute
   TEST_ASSERT_EQUAL_UINT32(60, BACKOFF_MAX_S);
@@ -2656,6 +2763,10 @@ int main() {
   RUN_TEST(test_ota_schedule_fires_once_per_night);
   RUN_TEST(test_ota_nightly_retry_until_0430);
   RUN_TEST(test_ota_attempt_counter);
+  RUN_TEST(test_manifest_now_flag);
+  RUN_TEST(test_ota_decide_now);
+  RUN_TEST(test_ota_now_cannot_loop);
+  RUN_TEST(test_ota_now_check_interval);
   RUN_TEST(test_poll_backoff_cap_when_pending_verify);
   RUN_TEST(test_rollback_gate);
   RUN_TEST(test_safe_mode_screen);

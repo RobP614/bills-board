@@ -31,6 +31,7 @@ ManifestError parseOtaManifest(const char *json, size_t len, OtaManifest &out) {
     if (!isHex(sha[i])) return ManifestError::BadSha;
 
   OtaManifest m;
+  m.now = doc["now"].is<bool>() && doc["now"].as<bool>();
   strcpy(m.version, version);
   strcpy(m.url, url);
   for (int i = 0; i < 64; i++) m.sha256[i] = (char)((sha[i] >= 'A' && sha[i] <= 'F') ? sha[i] + 32 : sha[i]);
@@ -66,6 +67,18 @@ OtaVerdict otaDecide(const OtaManifest &m, const OtaContext &c) {
   return OtaVerdict::Update;
 }
 
+OtaVerdict otaDecideNow(const OtaManifest &m, const OtaNowContext &c) {
+  if (!semverIsNewer(m.version, c.currentVersion)) return OtaVerdict::UpToDate;   // same version: never reinstall
+  if (!m.now) return OtaVerdict::SkipNotUrgent;
+  if (c.pendingVerify) return OtaVerdict::SkipPendingVerify;
+  if (c.failedAttempts >= OTA_MAX_ATTEMPTS) return OtaVerdict::SkipTooManyFailures;
+  if (c.downloadFailures >= OTA_NOW_MAX_DL_FAILS) return OtaVerdict::SkipDownloadFailures;
+  if (!c.lastPollGood) return OtaVerdict::SkipPollFailed;
+  return OtaVerdict::Update;
+}
+
+uint32_t otaNowCheckDelayMs(uint32_t random) { return OTA_NOW_INTERVAL_MS + random % (OTA_NOW_JITTER_MAX_MS + 1); }
+
 const char *otaVerdictName(OtaVerdict v) {
   switch (v) {
     case OtaVerdict::Update: return "update";
@@ -75,6 +88,9 @@ const char *otaVerdictName(OtaVerdict v) {
     case OtaVerdict::SkipNoState: return "skipped: no relay state / clock yet";
     case OtaVerdict::SkipInGame: return "skipped: game in progress";
     case OtaVerdict::SkipNearKickoff: return "skipped: kickoff within 3 h";
+    case OtaVerdict::SkipNotUrgent: return "no update-now flag: waiting for the nightly check";
+    case OtaVerdict::SkipPendingVerify: return "skipped: running image not validated yet";
+    case OtaVerdict::SkipDownloadFailures: return "skipped: update-now download failed 3 times this boot";
   }
   return "?";
 }

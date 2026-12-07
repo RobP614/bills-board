@@ -94,6 +94,10 @@ constexpr uint32_t OTA_VALIDATE_TIMEOUT_MS = 20UL * 60 * 1000;  // new image mus
 constexpr uint32_t PENDING_VERIFY_BACKOFF_MAX_S = 60;           // while pending verify, /bills retries are at most this far apart
 constexpr int OTA_MAX_ATTEMPTS = 3;               // a version that failed this many installs (rolled back) is skipped
 constexpr uint32_t OTA_STALL_MS = 30000;          // download stalls longer than this: give up (keep running)
+// Owner "update now" switch (manifest `now: true`, SPEC section 7): checked every 5 min + 0..60 s after a good /bills.
+constexpr uint32_t OTA_NOW_INTERVAL_MS = 5UL * 60 * 1000;
+constexpr uint32_t OTA_NOW_JITTER_MAX_MS = 60UL * 1000;
+constexpr int OTA_NOW_MAX_DL_FAILS = 3;           // urgent downloads of one version that failed (net/SHA) before giving up until reboot
 
 // ---- Hardening (Phase 6, SPEC section 7) ----
 // Task watchdog: the Arduino loop task, the relay poll task and the OTA task each must check in within this long,
