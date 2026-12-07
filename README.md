@@ -8,6 +8,7 @@ Bills scores, and shows the next game when there's no game on.
 - `firmware/` – ESP32-S3 firmware (PlatformIO)
 - `assets/mockups/` – pixel-exact 64×32 screen mockups
 - `tools/mockups/` – Python that renders the mockups (fonts + layouts)
+- `tools/update_now.sh` – owner-only "update now" switch for OTA (same as the `update-now.yml` workflow; see `docs/SPEC.md` §7)
 - `frame/` – OpenSCAD source and STLs for the printed frame
 - `docs/SPEC.md` – full specification
 

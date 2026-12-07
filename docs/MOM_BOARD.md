@@ -55,12 +55,20 @@ setup page by itself after 3 minutes.)
 ## 4. How updates reach her board
 
 - Every night at about 3 AM Eastern the board checks for a new version, downloads it if there is one, and restarts itself.
-  She does not have to do anything. It never updates during a game or in the 3 hours before kickoff.
+  She does not have to do anything. It never updates during a game or in the 3 hours before kickoff (unless you push
+  an urgent fix, below).
 - Mom's board only follows the **stable** channel. A new version reaches it only after **you promote a beta**: push a tag
   of the form `vX.Y.Z` with **no suffix** (for example `v0.4.0`). Tags with a suffix (`v0.4.0-beta.1`) only update your dev
   board.
 - If a new version cannot show a picture and load the score within 20 minutes, the board puts the old version back by
   itself.
+- **Urgent fix (you only, any time, even mid-game):** tag the fix as usual and wait for the release workflow to finish,
+  then flip the update-now switch for that channel:
+  `gh workflow run update-now.yml -f channel=stable -f now=true` (or Actions tab -> "Update now (owner)" -> Run workflow;
+  or `tools/update_now.sh stable true` locally). Boards check every 5 minutes, so Mom's board shows UPDATING within
+  about 8 minutes and restarts. It only installs a version **newer** than the one it runs, gives up on a version after 3
+  failed installs, and the 20-minute rollback still applies. Try it on `beta` (your dev board) first. The next tagged
+  release clears the switch; to clear it by hand use `now=false`.
 
 ## 5. If the screen says NO INTERNET
 

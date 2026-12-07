@@ -107,13 +107,15 @@ if a cached body exists. Endpoint `/bills?mock=<fixture>` returns a fixture (dev
 
 **OTA manifest — `GET /firmware/:channel.json`** (`beta` | `stable`):
 `{ "version": "0.2.0", "url": "https://github.com/RobP614/bills-board/releases/download/v0.2.0/firmware-stable.bin", "sha256": "<64 hex>" }`
+plus an optional `"now": true` (the owner's update-now switch, §7; absent by default).
 The manifests are **written by CI**, not by hand: the release workflow (on a `v*` tag) uploads `beta.json` and
 `stable.json` to a fixed GitHub release tagged `channels` (never deleted; a non-latest prerelease). `beta.json` is
 updated on **every** tag (so the beta/dev board also receives stable releases) and points at `firmware-beta.bin`;
 `stable.json` is updated only for non-prerelease tags and points at `firmware-stable.bin`. The relay fetches
-`https://github.com/<FW_REPO>/releases/download/channels/<channel>.json` (follows redirects, `cf.cacheTtl` 300),
+`https://github.com/<FW_REPO>/releases/download/channels/<channel>.json` (follows redirects, `cf.cacheTtl` 60),
 validates the shape (semver `version`, https `url` on github.com, 64-hex `sha256`) and returns it with
-`cache-control: max-age=300`. On any failure or invalid body it never 5xxs: it falls back to a manifest built from the
+`cache-control: max-age=60`; `now` is passed through only when it is exactly `true`, otherwise dropped (old boards
+ignore unknown fields). On any failure or invalid body it never 5xxs: it falls back to a manifest built from the
 `FW_*` vars in `wrangler.toml` (version from `FW_<CHANNEL>_VERSION`, empty sha, which the board rejects). Public repo
 assets keep this tokenless. The board's channel is set at build time (dev unit = beta, mom = stable). Version
 precedence is SemVer 2.0 (`0.2.0-beta.1` < `0.2.0-beta.2` < `0.2.0`).
@@ -196,6 +198,17 @@ each channel by 0.35; abbreviations stay full-brightness white), which keeps the
   (`ota/attv`, `ota/attn`); a version that was installed 3 times without validating (rollbacks and crash-loop reverts
   count) is skipped, validating clears the counter, `u!` ignores it.
   Serial `u` checks now (same guards), `u!` forces, `v` prints version/channel/partition/OTA state.
+- **Update now (owner switch):** besides the nightly window the board fetches its manifest every **5 min + 0-60 s**, only
+  after a good `/bills` poll and never while the running image is pending verify. Without `"now": true` this only logs.
+  With it, the board installs at once, ignoring the night window and the game / kickoff guards (the `u!` path:
+  same forced `/bills` poll, which must succeed, HTTPS download, SHA-256 check, attempt counter, reboot, 20 min rollback
+  gate), but only if `version` is newer (SemVer) and that version has not used up its 3 install attempts (unlike `u!`,
+  the limit is never ignored, so a version that keeps rolling back stops after 3). A download that fails (network,
+  SHA mismatch) counts in RAM; after 3 failures of one version the switch is ignored until the next reboot (the
+  nightly check still tries). Decision: `otaDecideNow` in `model/ota_policy`. Rob sets / clears the flag with the
+  `update-now.yml` workflow (`gh workflow run update-now.yml -f channel=beta -f now=true`) or `tools/update_now.sh`;
+  both rewrite `<channel>.json` in the `channels` release, and the next tagged release rewrites it without `now`.
+  A flip reaches boards within about 2 min (relay cache 60 s) plus up to 6 min until their next check.
 - **Rollback:** the bootloader has app rollback enabled: a new image boots as *pending verify* and is reverted if it
   resets before being validated. The app validates itself only after it has drawn a screen **and** received one good
   `/bills` (HTTP 200, parsed); if that has not happened 20 minutes after boot it marks itself invalid and reboots into
