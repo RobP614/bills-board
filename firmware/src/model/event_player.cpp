@@ -59,6 +59,23 @@ bool patTouchdownId(const char *id, char *out, size_t outSize) {
   return true;
 }
 
+uint8_t animPlays(AnimId id) {
+  switch (id) {
+    case AnimId::Touchdown:
+    case AnimId::FieldGoal:
+    case AnimId::ExtraPoint:
+    case AnimId::TwoPoint:
+      return 2;
+    default:
+      return 1;
+  }
+}
+
+uint32_t eventTotalMs(AnimId id) {
+  const Anim *a = animFor(id);
+  return a ? animBakedMs(*a) * animPlays(id) + a->tailMs : 0;
+}
+
 void renderAnimTail(Frame &f, AnimTail tail, const BillsState &s, const SelectInput &in) {
   const ScreenKind k = chooseScreen(s, in);
   if (tail == AnimTail::Live && (k == ScreenKind::Live || k == ScreenKind::LiveDown || k == ScreenKind::LiveRedZone ||
@@ -155,8 +172,7 @@ void EventPlayer::playDirect(AnimId id, uint32_t nowMs) {
 
 void EventPlayer::update(uint32_t nowMs) {
   if (!active()) return;
-  const Anim *a = animFor(anim_);
-  if ((uint32_t)(nowMs - startMs_) < animTotalMs(*a)) return;
+  if ((uint32_t)(nowMs - startMs_) < eventTotalMs(anim_)) return;
   anim_ = AnimId::None;
   if (queued_) {
     queued_ = false;
@@ -171,13 +187,19 @@ AnimPos EventPlayer::position(uint32_t nowMs) const {
   const Anim *a = animFor(anim_);
   if (!a) return p;
   const uint32_t el = (uint32_t)(nowMs - startMs_);
-  if (el >= animTotalMs(*a)) return p;
+  if (el >= eventTotalMs(anim_)) return p;
   p.active = true;
   p.anim = anim_;
+  const uint32_t baked = animBakedMs(*a);
+  if (el >= baked * animPlays(anim_)) {
+    p.tail = true;   // after all plays of the baked frames: the dynamic tail
+    return p;
+  }
+  const uint32_t e = baked ? el % baked : 0;
   uint32_t t = 0;
   for (int i = 0; i < a->frameCount; i++) {
     t += a->frames[i].ms;
-    if (el < t) {
+    if (e < t) {
       p.frame = i;
       return p;
     }

@@ -41,6 +41,12 @@ bool patTouchdownId(const char *id, char *out, size_t outSize);
 // touchdown (the new score; also during a red zone or a stoppage label), the final screen for bills_win. Falls back to the normal screen choice.
 void renderAnimTail(Frame &f, AnimTail tail, const BillsState &s, const SelectInput &in);
 
+// Celebration clips (touchdown, field goal, extra point, two-point) play their baked frames twice back to back, then
+// the dynamic tail once; every other animation plays once.
+uint8_t animPlays(AnimId id);
+// Whole event duration: animBakedMs * animPlays + tailMs (0 for AnimId::None).
+uint32_t eventTotalMs(AnimId id);
+
 enum class EventDecision : uint8_t { Ignored, Started, Queued };
 
 struct AnimPos {

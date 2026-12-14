@@ -1143,7 +1143,7 @@ static void test_event_new_id_plays_once() {
   TEST_ASSERT_EQUAL_STRING("401873105640", st.id);   // persisted when the animation STARTS
   // Same id again, during and after the animation: nothing.
   TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(td, 1100, false));
-  const uint32_t total = animTotalMs(*animFor(AnimId::Touchdown));
+  const uint32_t total = eventTotalMs(AnimId::Touchdown);
   p.update(1000 + total - 1);
   TEST_ASSERT_TRUE(p.active());
   p.update(1000 + total);
@@ -1242,7 +1242,7 @@ static void test_event_queue_latest_wins() {
   TEST_ASSERT_EQUAL(EventDecision::Queued, p.onState(evState("E3", "SAFETY"), 700, false));   // latest wins
   TEST_ASSERT_EQUAL_STRING("E3", p.queuedId());
   TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(evState("E1", "TD"), 800, false));      // playing id: ignored
-  const uint32_t t1 = animTotalMs(*animFor(AnimId::Touchdown));
+  const uint32_t t1 = eventTotalMs(AnimId::Touchdown);
   p.update(t1 - 1);
   TEST_ASSERT_EQUAL(AnimId::Touchdown, p.currentAnim());
   p.update(t1);   // TD ends, the queued safety starts
@@ -1257,6 +1257,52 @@ static void test_event_queue_latest_wins() {
   // Position goes straight to the new animation's frame 0 at the hand-over.
   TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(evState("E4", "FG"), t1 + t2 + 5, false));
   TEST_ASSERT_EQUAL(0, p.position(t1 + t2 + 5).frame);
+}
+
+static void test_celebrations_play_twice() {
+  const uint32_t bTd = animBakedMs(*animFor(AnimId::Touchdown));
+  const uint32_t bFg = animBakedMs(*animFor(AnimId::FieldGoal));
+  TEST_ASSERT_EQUAL(2, animPlays(AnimId::Touchdown));
+  TEST_ASSERT_EQUAL(2, animPlays(AnimId::FieldGoal));
+  TEST_ASSERT_EQUAL(2, animPlays(AnimId::ExtraPoint));
+  TEST_ASSERT_EQUAL(2, animPlays(AnimId::TwoPoint));
+  TEST_ASSERT_EQUAL(1, animPlays(AnimId::Safety));
+  TEST_ASSERT_EQUAL(1, animPlays(AnimId::BillsWin));
+  TEST_ASSERT_EQUAL(1, animPlays(AnimId::TakeawayInt));
+  EventPlayer p(nullptr);
+  p.playDirect(AnimId::Touchdown, 1000);
+  TEST_ASSERT_EQUAL(0, p.position(1000 + bTd + 10).frame);   // second play
+  TEST_ASSERT_FALSE(p.position(1000 + bTd + 10).tail);
+  TEST_ASSERT_FALSE(p.position(1000 + 2 * bTd - 1).tail);
+  TEST_ASSERT_TRUE(p.position(1000 + 2 * bTd).tail);
+  const uint32_t tTd = eventTotalMs(AnimId::Touchdown);
+  TEST_ASSERT_EQUAL(2 * bTd + animFor(AnimId::Touchdown)->tailMs, tTd);
+  TEST_ASSERT_TRUE(p.position(1000 + tTd - 1).tail);
+  TEST_ASSERT_FALSE(p.position(1000 + tTd).active);
+  p.playDirect(AnimId::FieldGoal, 0);
+  p.update(2 * bFg + animFor(AnimId::FieldGoal)->tailMs - 1);
+  TEST_ASSERT_TRUE(p.active());
+  p.update(2 * bFg + animFor(AnimId::FieldGoal)->tailMs);
+  TEST_ASSERT_FALSE(p.active());
+  TEST_ASSERT_EQUAL(animTotalMs(*animFor(AnimId::Safety)), eventTotalMs(AnimId::Safety));
+  p.playDirect(AnimId::Safety, 0);
+  TEST_ASSERT_FALSE(p.position(animBakedMs(*animFor(AnimId::Safety)) - 1).tail);
+  TEST_ASSERT_TRUE(p.position(animBakedMs(*animFor(AnimId::Safety)) - 1).active);
+  TEST_ASSERT_FALSE(p.position(animTotalMs(*animFor(AnimId::Safety))).active);
+  // TD -> PAT chain
+  FakeStore st;
+  EventPlayer c(&st);
+  c.begin();
+  TEST_ASSERT_EQUAL(EventDecision::Started, c.onState(parseCase("bills-xp"), 0, false));
+  c.update(tTd - 1);
+  TEST_ASSERT_EQUAL(AnimId::Touchdown, c.currentAnim());
+  c.update(tTd);
+  TEST_ASSERT_EQUAL(AnimId::ExtraPoint, c.currentAnim());
+  const uint32_t tot = tTd + eventTotalMs(AnimId::ExtraPoint);
+  c.update(tot - 1);
+  TEST_ASSERT_TRUE(c.active());
+  c.update(tot);
+  TEST_ASSERT_FALSE(c.active());
 }
 
 static void test_event_playback_timeline() {
@@ -1277,11 +1323,14 @@ static void test_event_playback_timeline() {
   pos = p.position(5000 + baked - 1);
   TEST_ASSERT_FALSE(pos.tail);
   TEST_ASSERT_EQUAL(td->frameCount - 1, pos.frame);
-  pos = p.position(5000 + baked);                    // the dynamic tail: live screen, 1500 ms
+  pos = p.position(5000 + baked);                    // second play of the baked frames
+  TEST_ASSERT_FALSE(pos.tail);
+  TEST_ASSERT_EQUAL(0, pos.frame);
+  pos = p.position(5000 + 2 * baked);                // the dynamic tail: live screen, 1500 ms
   TEST_ASSERT_TRUE(pos.active);
   TEST_ASSERT_TRUE(pos.tail);
-  TEST_ASSERT_TRUE(p.position(5000 + baked + 1499).tail);
-  TEST_ASSERT_FALSE(p.position(5000 + baked + 1500).active);
+  TEST_ASSERT_TRUE(p.position(5000 + 2 * baked + 1499).tail);
+  TEST_ASSERT_FALSE(p.position(5000 + 2 * baked + 1500).active);
   // Durations: TD 4.64 s total (same as the GIF), win 4.52 s, safety ~2.5 s.
   TEST_ASSERT_EQUAL(4640, animTotalMs(*td));
   TEST_ASSERT_EQUAL(4520, animTotalMs(*animFor(AnimId::BillsWin)));
@@ -1297,7 +1346,7 @@ static void test_event_playback_timeline() {
   p.playDirect(AnimId::FieldGoal, 0xFFFFFF00u);
   TEST_ASSERT_TRUE(p.position(0xFFFFFF00u + 1000).active);
   TEST_ASSERT_EQUAL(0, p.position(0xFFFFFF00u).frame);
-  p.update(0xFFFFFF00u + 3000);
+  p.update(0xFFFFFF00u + eventTotalMs(AnimId::FieldGoal));
   TEST_ASSERT_FALSE(p.active());
   // Direct play: replaces the current animation, drops the queue, never persists or dedupes.
   FakeStore st;
@@ -1349,7 +1398,7 @@ static void test_pat_after_its_touchdown_plays_only_the_clip() {
   p.begin();
   const BillsState td = parseCase("bills-td"), xp = parseCase("bills-xp");
   TEST_ASSERT_EQUAL(EventDecision::Started, p.onState(td, 0, false));
-  const uint32_t tTd = animTotalMs(*animFor(AnimId::Touchdown));
+  const uint32_t tTd = eventTotalMs(AnimId::Touchdown);
   p.update(tTd);
   TEST_ASSERT_FALSE(p.active());
   // ~4 min later ESPN appends the try: only the PAT clip.
@@ -1358,7 +1407,7 @@ static void test_pat_after_its_touchdown_plays_only_the_clip() {
   TEST_ASSERT_EQUAL_STRING("", p.queuedId());
   TEST_ASSERT_EQUAL(2, st.saves);
   TEST_ASSERT_EQUAL_STRING("401873105640-pat", st.id);
-  p.update(240000 + animTotalMs(*animFor(AnimId::ExtraPoint)));
+  p.update(240000 + eventTotalMs(AnimId::ExtraPoint));
   TEST_ASSERT_FALSE(p.active());
   TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(xp, 250000, false));
   // The try arrives while the touchdown is still playing: queued behind it, no second touchdown.
@@ -1392,7 +1441,7 @@ static void test_pat_without_its_touchdown_plays_touchdown_first() {
   TEST_ASSERT_EQUAL_STRING("401873105640", st.id);              // the TD is stored when it starts
   TEST_ASSERT_EQUAL_STRING("401873105640-pat", p.queuedId());
   TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(xp, 1100, false));   // every later poll: nothing new
-  const uint32_t tTd = animTotalMs(*animFor(AnimId::Touchdown));
+  const uint32_t tTd = eventTotalMs(AnimId::Touchdown);
   p.update(1000 + tTd - 1);
   TEST_ASSERT_EQUAL(AnimId::Touchdown, p.currentAnim());
   p.update(1000 + tTd);
@@ -1400,7 +1449,7 @@ static void test_pat_without_its_touchdown_plays_touchdown_first() {
   TEST_ASSERT_EQUAL(0, p.position(1000 + tTd).frame);
   TEST_ASSERT_EQUAL_STRING("401873105640-pat", st.id);
   TEST_ASSERT_EQUAL(2, st.saves);
-  p.update(1000 + tTd + animTotalMs(*animFor(AnimId::ExtraPoint)));
+  p.update(1000 + tTd + eventTotalMs(AnimId::ExtraPoint));
   TEST_ASSERT_FALSE(p.active());
   TEST_ASSERT_EQUAL(EventDecision::Ignored, p.onState(xp, 999999, false));
   // Reboot between the touchdown and the clip (TD stored): only the clip remains.
@@ -1421,7 +1470,7 @@ static void test_pat_without_its_touchdown_plays_touchdown_first() {
   c.onState(evState("F1", "FG"), 0, false);
   const BillsState two = parseCase("bills-2pt");
   TEST_ASSERT_EQUAL(EventDecision::Queued, c.onState(two, 100, false));
-  const uint32_t tFg = animTotalMs(*animFor(AnimId::FieldGoal));
+  const uint32_t tFg = eventTotalMs(AnimId::FieldGoal);
   c.update(tFg);
   TEST_ASSERT_EQUAL(AnimId::Touchdown, c.currentAnim());
   TEST_ASSERT_EQUAL_STRING("401873105640", st3.id);
@@ -1539,7 +1588,7 @@ static void test_demo_covers_everything_and_renders() {
   for (int i = 0; i < ANIM_TABLE_COUNT; i++) {
     EventPlayer p(nullptr);
     p.playDirect((AnimId)i, 0);
-    const uint32_t total = animTotalMs(*animFor((AnimId)i));
+    const uint32_t total = eventTotalMs((AnimId)i);
     BillsState s = tdState();
     for (uint32_t t = 0; t < total; t += 20) {
       const AnimPos pos = p.position(t);
@@ -2748,6 +2797,7 @@ int main() {
   RUN_TEST(test_event_mock_plays_but_never_persists);
   RUN_TEST(test_event_queue_latest_wins);
   RUN_TEST(test_event_playback_timeline);
+  RUN_TEST(test_celebrations_play_twice);
   RUN_TEST(test_pat_event_mapping);
   RUN_TEST(test_pat_after_its_touchdown_plays_only_the_clip);
   RUN_TEST(test_pat_without_its_touchdown_plays_touchdown_first);
