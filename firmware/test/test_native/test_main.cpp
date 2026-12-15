@@ -250,6 +250,29 @@ static void test_next_game_one_day_label() {
   TEST_ASSERT_EQUAL(textWidth("DAY") + 6, textWidth("DAYS"));
 }
 
+static void test_next_header_fits() {
+  const char *abbrs[] = {"NE", "NO", "KC", "LV", "SF", "TB", "GB", "LA", "LAR", "CHI", "NYG", "NYJ", "WSH", "JAX", "MIA",
+                         "PIT", "BAL", "CIN", "CLE", "HOU", "IND", "TEN", "DEN", "LAC", "DAL", "PHI", "ARI", "SEA", "ATL",
+                         "CAR", "DET", "MIN"};
+  char buf[16];
+  for (const char *a : abbrs) {
+    for (int away = 0; away < 2; away++) {
+      nextHeaderLabel(buf, sizeof buf, a, away);
+      TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(NEXT_LABEL_W, textWidth(buf), buf);
+    }
+  }
+  TEST_ASSERT_EQUAL_STRING("AT NE", nextHeaderLabel(buf, sizeof buf, "NE", true));   // mockup case unchanged
+  TEST_ASSERT_EQUAL_STRING("CHI", nextHeaderLabel(buf, sizeof buf, "CHI", false));   // Rob's photo: "VS CH"
+  // Nothing drawn in the last column of the header (the cut-off glyph).
+  BillsState s = idleMock();
+  strcpy(s.oppAbbr, "CHI");
+  strcpy(s.nextOpp, "VS BEARS");
+  Frame f;
+  screenNextGame(f, s, 5, 3, 0, 0, NextLine::Day);
+  const uint32_t bar = f.get(63, 0);
+  for (int y = 0; y < 10; y++) TEST_ASSERT_EQUAL_HEX32(bar, f.get(63, y));
+}
+
 static void test_gameday() {
   BillsState s = idleMock();
   Frame f;
@@ -2764,6 +2787,7 @@ int main() {
   RUN_TEST(test_render_every_relay_case);
   RUN_TEST(test_next_game);
   RUN_TEST(test_next_game_one_day_label);
+  RUN_TEST(test_next_header_fits);
   RUN_TEST(test_gameday);
   RUN_TEST(test_offseason);
   RUN_TEST(test_offseason_clock_formats);

@@ -220,7 +220,10 @@ def next_header(cv, opp_abbr="NE", away=True):
     cv.rect(0, 0, 31, 9, dim(BLUE, HEADER_DIM))
     cv.rect(32, 0, 63, 9, dim(OPP, HEADER_DIM))
     cv.text("BUF", 2, 1, WHT, B8)
-    cv.text(("AT " if away else "VS ") + opp_abbr, 34, 1, WHT, B8)
+    label = ("AT " if away else "VS ") + opp_abbr
+    if tw(label, B8) > 30:   # right bar label room from x34; "VS CHI" overflows: team only
+        label = opp_abbr
+    cv.text(label, 34, 1, WHT, B8)
 
 
 def group(cv, parts, y_bottom, cx=W // 2):

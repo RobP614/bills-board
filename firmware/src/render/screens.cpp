@@ -121,9 +121,16 @@ static bool isAway(const BillsState &s) {
   return !s.home;
 }
 
+const char *nextHeaderLabel(char *buf, size_t size, const char *oppAbbr, bool away) {
+  snprintf(buf, size, "%s %s", away ? "AT" : "VS", oppAbbr);
+  if (textWidth(buf) <= NEXT_LABEL_W) return buf;
+  snprintf(buf, size, "%s", oppAbbr);   // "VS CHI" overflows the right bar: team only (the bottom line rotates the rest)
+  return buf;
+}
+
 void drawNextHeader(Frame &f, const char *oppAbbr, bool away, uint32_t oppBg) {
   char hdr[16];
-  snprintf(hdr, sizeof hdr, "%s %s", away ? "AT" : "VS", oppAbbr);
+  nextHeaderLabel(hdr, sizeof hdr, oppAbbr, away);
   f.rect(0, 0, 31, 9, dimColor(COLOR_BLUE, HEADER_DIM));
   f.rect(32, 0, 63, 9, dimColor(oppBg, HEADER_DIM));
   drawText(f, "BUF", 2, 1, COLOR_WHITE);
