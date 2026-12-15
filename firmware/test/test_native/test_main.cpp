@@ -251,26 +251,28 @@ static void test_next_game_one_day_label() {
 }
 
 static void test_next_header_fits() {
-  const char *abbrs[] = {"NE", "NO", "KC", "LV", "SF", "TB", "GB", "LA", "LAR", "CHI", "NYG", "NYJ", "WSH", "JAX", "MIA",
-                         "PIT", "BAL", "CIN", "CLE", "HOU", "IND", "TEN", "DEN", "LAC", "DAL", "PHI", "ARI", "SEA", "ATL",
-                         "CAR", "DET", "MIN"};
-  char buf[16];
-  for (const char *a : abbrs) {
-    for (int away = 0; away < 2; away++) {
-      nextHeaderLabel(buf, sizeof buf, a, away);
-      TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(NEXT_LABEL_W, textWidth(buf), buf);
-    }
-  }
-  TEST_ASSERT_EQUAL_STRING("AT NE", nextHeaderLabel(buf, sizeof buf, "NE", true));   // mockup case unchanged
-  TEST_ASSERT_EQUAL_STRING("CHI", nextHeaderLabel(buf, sizeof buf, "CHI", false));   // Rob's photo: "VS CH"
-  // Nothing drawn in the last column of the header (the cut-off glyph).
+  // Rob's photo: "VS CHI" was cut to "VS CH". Now AT/VS sits on the split and the team has x39-63.
   BillsState s = idleMock();
+  strcpy(s.nextDay, "SAT 12/19");
+  Frame f;
   strcpy(s.oppAbbr, "CHI");
   strcpy(s.nextOpp, "VS BEARS");
-  Frame f;
-  screenNextGame(f, s, 5, 3, 0, 0, NextLine::Day);
-  const uint32_t bar = f.get(63, 0);
-  for (int y = 0; y < 10; y++) TEST_ASSERT_EQUAL_HEX32(bar, f.get(63, y));
+  screenNextGame(f, s, 4, 3, 0, 0, NextLine::Day);
+  assertFrameEquals(EXPECTED_next_game_vs_chi, f, "next_game_vs_chi");
+  strcpy(s.oppAbbr, "WSH");
+  strcpy(s.nextOpp, "AT COMMANDERS");
+  screenNextGame(f, s, 4, 3, 0, 0, NextLine::Day);
+  assertFrameEquals(EXPECTED_next_game_at_wsh, f, "next_game_at_wsh");
+  const char *abbrs[] = {"ARI", "ATL", "BAL", "CAR", "CHI", "CIN", "CLE", "DAL", "DEN", "DET", "GB", "HOU", "IND",
+                         "JAX", "KC", "LV", "LAC", "LAR", "MIA", "MIN", "NE", "NO", "NYG", "NYJ", "PHI", "PIT", "SF",
+                         "SEA", "TB", "TEN", "WSH"};
+  for (const char *a : abbrs) TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(NEXT_OPP_W, textWidth(a), a);
+  // AT/VS clears BUF (ends x18) and the team area (from x39).
+  for (const char *v : {"AT", "VS"}) {
+    const int x = NEXT_VS_CX - (textWidth(v) + 1) / 2;
+    TEST_ASSERT_GREATER_THAN(2 + textWidth("BUF") + 3, x);
+    TEST_ASSERT_LESS_OR_EQUAL(NEXT_OPP_X - 1, x + textWidth(v));   // last lit column x+w-1 <= 37
+  }
 }
 
 static void test_gameday() {
@@ -564,6 +566,9 @@ static void test_parse_variants() {
   TEST_ASSERT_TRUE(s.home);
   TEST_ASSERT_EQUAL_STRING("WIN", s.eventType);
   TEST_ASSERT_EQUAL_HEX32(0xE31837, s.oppBg);
+  TEST_ASSERT_EQUAL(60, s.poll);   // post-game window (relay polls 60 s while the final shows)
+  s = parseCase("final-over");     // window over: back to rotation, slow poll
+  TEST_ASSERT_EQUAL(GameState::None, s.state);
   TEST_ASSERT_EQUAL(900, s.poll);
 }
 

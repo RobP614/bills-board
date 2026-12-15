@@ -13,11 +13,11 @@ void drawHeader(Frame &f, const char *oppAbbr, int toB, int toO, uint32_t oppBg)
 void drawScores(Frame &f, int bills, int opp, Poss poss, uint32_t colorB = 0xEBEBEB,
                 uint32_t colorO = 0xEBEBEB);
 void drawTitleBar(Frame &f, const char *text, uint32_t color);
-// render.py next_header(): split header "BUF" | "AT NE" / "VS NE" at 35%.
-// The right bar's label starts at x34: 30 px. "AT NE" fits; a three-letter team often does not ("VS CHI"), so the
-// label drops "AT"/"VS" when it would overflow.
-constexpr int NEXT_LABEL_W = 30;
-const char *nextHeaderLabel(char *buf, size_t size, const char *oppAbbr, bool away);
+// render.py next_header(): split header at 35%: "BUF" at x2, "AT"/"VS" centered on the bar split, the team centered
+// in x39-63 (room for the widest, "WSH" at 19 px; "AT CHI" from x34 used to run off the edge).
+constexpr int NEXT_VS_CX = 32;
+constexpr int NEXT_OPP_X = 39;
+constexpr int NEXT_OPP_W = 25;
 void drawNextHeader(Frame &f, const char *oppAbbr, bool away, uint32_t oppBg);
 
 // render.py group(): parts drawn left to right as one group centered on cx, bottom-aligned on yBottom.

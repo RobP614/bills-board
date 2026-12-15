@@ -216,14 +216,17 @@ def title_bar(cv, text, color=BLUE):
 
 
 def next_header(cv, opp_abbr="NE", away=True):
-    """Split header like live: BUF | AT NE (or VS NE), both bars at 35%, white B8 text."""
+    """Split header, both bars at 35%, white B8 text: "BUF" at x2 (static), "AT"/"VS" centered on the bar split
+    (x32), and the team centered in x39-63, the space right of AT/VS. Gives every team (widest "WSH", 19 px)
+    room; the old "AT CHI" from x34 ran off the edge (owner request 2026-12-14)."""
     cv.rect(0, 0, 31, 9, dim(BLUE, HEADER_DIM))
     cv.rect(32, 0, 63, 9, dim(OPP, HEADER_DIM))
     cv.text("BUF", 2, 1, WHT, B8)
-    label = ("AT " if away else "VS ") + opp_abbr
-    if tw(label, B8) > 30:   # right bar label room from x34; "VS CHI" overflows: team only
-        label = opp_abbr
-    cv.text(label, 34, 1, WHT, B8)
+    vs = "AT" if away else "VS"
+    w = tw(vs, B8)
+    cv.text(vs, 32 - (w + 1) // 2, 1, WHT, B8)
+    w = tw(opp_abbr, B8)
+    cv.text(opp_abbr, 39 + (25 - w) // 2, 1, WHT, B8)
 
 
 def group(cv, parts, y_bottom, cx=W // 2):
@@ -594,6 +597,8 @@ if __name__ == "__main__":
         ("next_game_cd2", next_game(opt=2)),
         ("next_game_cd2_lt24", next_game(opt=2, days=0, hours=14, mins=5, secs=33)),
         ("next_game_cd2_13d", next_game(opt=2, days=13, day="SUN 12/20")),
+        ("next_game_vs_chi", next_game(days=4, day="SAT 12/19", opp_abbr="CHI", away=False)),
+        ("next_game_at_wsh", next_game(days=4, day="SAT 12/19", opp_abbr="WSH", away=True)),
         ("offseason", offseason()),
         ("gameday", gameday()),
         ("wifi_setup", wifi_setup()),
