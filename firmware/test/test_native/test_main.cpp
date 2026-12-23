@@ -18,6 +18,7 @@
 #include "model/eastern.h"
 #include "model/event_player.h"
 #include "model/ota_policy.h"
+#include "model/panel_reinit.h"
 #include "model/semver.h"
 #include "model/soak_stats.h"
 #include "model/wifi_recovery.h"
@@ -2686,6 +2687,17 @@ static void test_soak_stats() {
   int lines = 1;
   for (const char *c = sum; *c; c++) lines += *c == '\n';
   TEST_ASSERT_TRUE(lines <= 12);   // fits one terminal screen
+  s.panelRestarts = 288;
+  s.panelHealthRestarts = 2;
+  s.panelRestartFails = 1;
+  s.panelRestartMaxUs = 18340;
+  formatStatsLine(s, line, sizeof line);
+  TEST_ASSERT_NOT_NULL(strstr(line, "panel=288/2"));
+  formatStatsSummary(s, sum, sizeof sum);
+  TEST_ASSERT_NOT_NULL(strstr(sum, "panel restarts    288 (health check 2, failed 1; longest dark gap 18340 us)"));
+  lines = 1;
+  for (const char *c = sum; *c; c++) lines += *c == '\n';
+  TEST_ASSERT_TRUE(lines <= 12);
   formatStatsLine(s, line, 20);    // truncation never overflows
   TEST_ASSERT_EQUAL(19, (int)strlen(line));
 }
@@ -2766,6 +2778,104 @@ static void test_wifi_recovery_millis_wrap() {
   WifiRecovery z;
   TEST_ASSERT_EQUAL(WifiAction::None, z.update(0, false, true));
   TEST_ASSERT_EQUAL(WifiAction::Reconnect, z.update(WIFI_RECONNECT_AFTER_MS + 1, false, true));
+}
+
+// ------------------------------------------------------------------ panel self-heal scheduling
+static void test_panel_reinit_interval() {
+  TEST_ASSERT_EQUAL_UINT32(5UL * 60 * 1000, PANEL_REINIT_MS);   // default: every 5 minutes
+  const uint32_t boot = 12000;
+  TEST_ASSERT_FALSE(panelReinitDue(boot, boot, false, false));
+  TEST_ASSERT_FALSE(panelReinitDue(boot + PANEL_REINIT_MS - 1, boot, false, false));
+  TEST_ASSERT_TRUE(panelReinitDue(boot + PANEL_REINIT_MS, boot, false, false));
+  TEST_ASSERT_TRUE(panelReinitDue(boot + 3 * PANEL_REINIT_MS, boot, false, false));   // late loop: still runs
+  // after the caller records the re-init, the next one is a full interval later
+  const uint32_t last = boot + PANEL_REINIT_MS;
+  TEST_ASSERT_FALSE(panelReinitDue(last + 1, last, false, false));
+  TEST_ASSERT_TRUE(panelReinitDue(last + PANEL_REINIT_MS, last, false, false));
+  // custom interval; 0 = off
+  TEST_ASSERT_TRUE(panelReinitDue(1000, 0, false, false, 1000));
+  TEST_ASSERT_FALSE(panelReinitDue(999, 0, false, false, 1000));
+  TEST_ASSERT_FALSE(panelReinitDue(0xFFFFFFFFu, 0, false, false, 0));
+}
+
+static void test_panel_reinit_defers_during_animation() {
+  const uint32_t last = 1000, due = last + PANEL_REINIT_MS;
+  TEST_ASSERT_FALSE(panelReinitDue(due, last, true, false));             // touchdown playing: not now
+  TEST_ASSERT_FALSE(panelReinitDue(due + 15000, last, true, false));     // still playing
+  TEST_ASSERT_TRUE(panelReinitDue(due + 15020, last, false, false));     // first loop after it ends: runs at once
+  TEST_ASSERT_FALSE(panelReinitDue(last + 1000, last, false, false));    // not due: an ending animation alone does nothing
+  // simulated loop: a 20 s celebration that starts just before the re-init is due
+  uint32_t lastReinit = last;
+  int reinits = 0;
+  uint32_t ranAt = 0;
+  const uint32_t animStart = due - 2000, animEnd = due + 18000;
+  for (uint32_t t = last; t <= due + 60000; t += 20) {
+    const bool animating = t >= animStart && t < animEnd;
+    if (panelReinitDue(t, lastReinit, animating, false)) {
+      TEST_ASSERT_FALSE(animating);
+      lastReinit = t;
+      ranAt = t;
+      reinits++;
+    }
+  }
+  TEST_ASSERT_EQUAL(1, reinits);
+  TEST_ASSERT_EQUAL_UINT32(animEnd, ranAt);
+}
+
+static void test_panel_reinit_never_during_ota() {
+  const uint32_t last = 0, due = PANEL_REINIT_MS;
+  TEST_ASSERT_FALSE(panelReinitDue(due, last, false, true));
+  TEST_ASSERT_FALSE(panelReinitDue(due + 10UL * 60 * 1000, last, false, true));   // long download: still never
+  TEST_ASSERT_FALSE(panelReinitDue(due, last, true, true));                        // both blocks
+  TEST_ASSERT_TRUE(panelReinitDue(due + 10UL * 60 * 1000, last, false, false));    // failed download ended: runs
+  // animation ends while OTA is still busy: still waits for OTA
+  TEST_ASSERT_FALSE(panelReinitDue(due + 1, last, false, true));
+}
+
+static void test_panel_reinit_millis_wrap() {
+  const uint32_t last = 0xFFFFFFFFu - 60000;   // millis() wraps 60 s after the last re-init
+  TEST_ASSERT_FALSE(panelReinitDue(last + 120000, last, false, false));
+  TEST_ASSERT_TRUE(panelReinitDue(last + PANEL_REINIT_MS, last, false, false));
+  TEST_ASSERT_FALSE(panelReinitDue(last + PANEL_REINIT_MS, last, true, false));
+}
+
+static void test_panel_health_restart() {
+  const uint32_t boot = 5000;
+  const uint32_t never = boot - PANEL_HEALTH_MIN_GAP_MS;   // main.cpp starts the gap as already elapsed
+  TEST_ASSERT_EQUAL(2, PANEL_HEALTH_FAILS);
+  TEST_ASSERT_FALSE(panelHealthRestartDue(boot, never, 0, false));   // healthy
+  TEST_ASSERT_FALSE(panelHealthRestartDue(boot, never, 1, false));   // one bad read: could be a glitch, wait
+  TEST_ASSERT_TRUE(panelHealthRestartDue(boot, never, 2, false));    // two in a row: restart at once
+  TEST_ASSERT_TRUE(panelHealthRestartDue(boot, never, 9, false));
+  TEST_ASSERT_FALSE(panelHealthRestartDue(boot, never, 2, true));    // never during OTA
+  // rate limit: a check that keeps failing right after a restart (false alarm, or a fault a restart cannot fix)
+  // restarts at most once per PANEL_HEALTH_MIN_GAP_MS
+  const uint32_t restarted = boot;
+  TEST_ASSERT_FALSE(panelHealthRestartDue(restarted + 2000, restarted, 2, false));
+  TEST_ASSERT_FALSE(panelHealthRestartDue(restarted + PANEL_HEALTH_MIN_GAP_MS - 1, restarted, 60, false));
+  TEST_ASSERT_TRUE(panelHealthRestartDue(restarted + PANEL_HEALTH_MIN_GAP_MS, restarted, 60, false));
+  // millis() wrap
+  const uint32_t late = 0xFFFFFFFFu - 1000;
+  TEST_ASSERT_FALSE(panelHealthRestartDue(late + 30000, late, 2, false));
+  TEST_ASSERT_TRUE(panelHealthRestartDue(late + PANEL_HEALTH_MIN_GAP_MS, late, 2, false));
+  // simulated loop: 1 s checks, the panel breaks at t=10 s and a restart fixes it
+  uint32_t lastHealth = 0 - PANEL_HEALTH_MIN_GAP_MS;
+  int bad = 0, restarts = 0;
+  bool broken = false;
+  uint32_t fixedAt = 0;
+  for (uint32_t t = 0; t <= 30000; t += PANEL_HEALTH_CHECK_MS) {
+    if (t == 10000) broken = true;
+    bad = broken ? bad + 1 : 0;
+    if (panelHealthRestartDue(t, lastHealth, bad, false)) {
+      restarts++;
+      lastHealth = t;
+      bad = 0;
+      broken = false;
+      fixedAt = t;
+    }
+  }
+  TEST_ASSERT_EQUAL(1, restarts);
+  TEST_ASSERT_EQUAL_UINT32(11000, fixedAt);   // dark for about 1-2 s
 }
 
 static void test_rising_edge() {
@@ -2875,5 +2985,10 @@ int main() {
   RUN_TEST(test_wifi_recovery_idle_while_portal_or_no_credentials);
   RUN_TEST(test_wifi_recovery_millis_wrap);
   RUN_TEST(test_rising_edge);
+  RUN_TEST(test_panel_reinit_interval);
+  RUN_TEST(test_panel_reinit_defers_during_animation);
+  RUN_TEST(test_panel_reinit_never_during_ota);
+  RUN_TEST(test_panel_reinit_millis_wrap);
+  RUN_TEST(test_panel_health_restart);
   return UNITY_END();
 }

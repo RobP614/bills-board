@@ -2,6 +2,8 @@
 // animations, demo mode. Drawing is portable (src/render): screens draw into a Frame, display.cpp shows it.
 #include <Arduino.h>
 #include <Preferences.h>
+#include <esp_heap_caps.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -13,6 +15,7 @@
 #include "model/brightness.h"
 #include "model/demo.h"
 #include "model/event_player.h"
+#include "model/panel_reinit.h"
 #include "net.h"
 #include "ota.h"
 #include "pins.h"
@@ -69,6 +72,15 @@ static int demoIdx = 0;
 static uint32_t demoStepStart = 0;
 static bool demoAnimStarted = false;
 
+// Panel self-heal (SPEC section 7): full display restart every PANEL_REINIT_MS, and at once when the register health
+// check fails PANEL_HEALTH_FAILS times in a row (model/panel_reinit.*).
+static uint32_t lastPanelRestartMs = 0;
+static uint32_t lastHealthCheckMs = 0;
+static uint32_t lastHealthRestartMs = 0;
+static int healthBad = 0;
+constexpr int PANEL_STRESS_DEFAULT = 100;
+constexpr int PANEL_STRESS_MAX = 500;   // a rebuild takes tens of ms; the task watchdog is fed every iteration anyway
+
 static int pct(uint8_t b) { return (b * 100 + 127) / 255; }
 
 // ---------------------------------------------------------------- hardware test screens
@@ -114,6 +126,13 @@ static void printHelp() {
   Serial.println("  v          version, channel, running partition, OTA state");
   Serial.println("  u          check for a firmware update now (Enter); respects the in-game guard");
   Serial.println("  u!         same, but forces the update even during a game (Enter)");
+#ifdef BB_DEV_TOOLS
+  Serial.println("  K          dev: steal the OE pin (dark panel; the health check should restart it within ~2 s)");
+  Serial.println("  J          dev: FM6126A output-enable off (dark panel; only the 5-min timer or i fixes it)");
+#endif
+  Serial.println("  i          restart the display now (self-heal: also every 5 min, and when the health check fails)");
+  Serial.println("  I <n>      stress: n display restarts back to back (default 100, max 500), heap before/after (Enter)");
+  Serial.println("  k          panel health check now (LCD_CAM running, pins routed)");
 }
 
 static void printBanner() {
@@ -230,11 +249,112 @@ static void startDemo() {
   Serial.printf("demo: %s\n", demoStep(0).name);
 }
 
-static void handleLine(char *line) {   // "m <name>", "a <type>", "u" or "u!"
+static void printRestart(const char *what, const PanelRestartResult &r) {
+  Serial.printf("panel: %s #%u: %s, dark %u us, with redraw %u us\n", what, (unsigned)displayRestartStats().restarts,
+                !r.ok ? "FAILED (no panel)" : r.rebuilt ? "rebuilt" : "in place (low memory)", (unsigned)r.darkUs,
+                (unsigned)r.totalUs);
+}
+
+static void forcePanelRestart() {
+  if (otaUpdating(nullptr)) {
+    Serial.println("panel: an OTA update is running; restart refused");
+    return;
+  }
+  const PanelRestartResult r = displayRestart();
+  lastPanelRestartMs = millis();   // the periodic one counts from here
+  printRestart("restart", r);
+}
+
+static void printPanelHealth() {
+  char why[96];
+  if (displayHealthy(why, sizeof why)) Serial.println("panel health: ok");
+  else Serial.printf("panel health: FAIL: %s\n", why);
+}
+
+// Serial `I <n>`: n full restarts back to back. Each frees and re-allocates the panel's frame buffers, DMA descriptors
+// and GDMA channel, so a leak shows as a falling free heap (other tasks, e.g. a relay poll, can move it by a few
+// hundred bytes either way). The DMA-capable figure is where the frame buffers live.
+static void stressPanelRestart(const char *arg) {
+  if (otaUpdating(nullptr)) {
+    Serial.println("panel: an OTA update is running; stress refused");
+    return;
+  }
+  int n = PANEL_STRESS_DEFAULT;
+  if (*arg) {
+    char *end = nullptr;
+    const long v = strtol(arg, &end, 10);
+    if (!end || *end || v < 1) {
+      Serial.printf("usage: I <n>   (1..%d)\n", PANEL_STRESS_MAX);
+      return;
+    }
+    n = v > PANEL_STRESS_MAX ? PANEL_STRESS_MAX : (int)v;
+  }
+  const uint32_t heap0 = ESP.getFreeHeap();
+  const uint32_t dma0 = heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  const uint32_t blk0 = heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  Serial.printf("panel stress: %d restarts; before: heap %u, DMA heap %u (largest block %u)\n", n, (unsigned)heap0,
+                (unsigned)dma0, (unsigned)blk0);
+  Serial.flush();
+  const uint32_t t0 = millis();
+  uint32_t maxDark = 0, maxTotal = 0;
+  int rebuilt = 0, failed = 0;
+  for (int i = 0; i < n; i++) {
+    wdtFeed();
+    const PanelRestartResult r = displayRestart();
+    if (r.darkUs > maxDark) maxDark = r.darkUs;
+    if (r.totalUs > maxTotal) maxTotal = r.totalUs;
+    rebuilt += r.rebuilt;
+    failed += !r.ok;
+  }
+  const uint32_t ms = millis() - t0;
+  lastPanelRestartMs = millis();
+  const uint32_t heap1 = ESP.getFreeHeap();
+  const uint32_t dma1 = heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  const uint32_t blk1 = heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  Serial.printf("panel stress: done in %u ms (%d rebuilt, %d in place, %d failed); max dark %u us, max with redraw %u us\n",
+                (unsigned)ms, rebuilt, n - rebuilt - failed, failed, (unsigned)maxDark, (unsigned)maxTotal);
+  Serial.printf("panel stress: after:  heap %u (%+d), DMA heap %u (%+d), largest block %u (%+d)\n", (unsigned)heap1,
+                (int)(heap1 - heap0), (unsigned)dma1, (int)(dma1 - dma0), (unsigned)blk1, (int)(blk1 - blk0));
+  printPanelHealth();
+}
+
+// Every PANEL_HEALTH_CHECK_MS: register health check; then the 5-minute timer. Runs after this pass's frame is on the
+// panel, so a restart redraws the current screen.
+static void panelSelfHeal(bool otaBusy) {
+  const uint32_t now = millis();
+  if (now - lastHealthCheckMs >= PANEL_HEALTH_CHECK_MS) {
+    lastHealthCheckMs = now;
+    char why[96];
+    if (displayHealthy(why, sizeof why)) {
+      healthBad = 0;
+    } else if (++healthBad == 1) {
+      Serial.printf("panel health: FAIL: %s\n", why);
+    }
+    if (panelHealthRestartDue(now, lastHealthRestartMs, healthBad, otaBusy)) {
+      Serial.printf("panel health: %d failed checks in a row, restarting the display\n", healthBad);
+      const PanelRestartResult r = displayRestart(true);
+      lastHealthRestartMs = lastPanelRestartMs = millis();
+      healthBad = 0;
+      printRestart("health restart", r);
+      return;
+    }
+  }
+  if (panelReinitDue(now, lastPanelRestartMs, player.active(), otaBusy)) {
+    const PanelRestartResult r = displayRestart();
+    lastPanelRestartMs = millis();
+    if (!r.ok || !r.rebuilt) printRestart("timer restart", r);   // the normal case stays quiet (counted in S)
+  }
+}
+
+static void handleLine(char *line) {   // "m <name>", "a <type>", "u", "u!" or "I <n>"
   char *arg = line + 1;
   while (*arg == ' ') arg++;
   char *end = arg + strlen(arg);
   while (end > arg && (end[-1] == ' ' || end[-1] == '\r')) *--end = 0;
+  if (line[0] == 'I') {
+    stressPanelRestart(arg);
+    return;
+  }
   if (line[0] == 'u') {
     if (!*arg) otaRequestCheck(false);
     else if (!strcmp(arg, "!")) otaRequestCheck(true);
@@ -275,6 +395,14 @@ static void handleChar(char c) {
       Serial.flush();
       abort();
       break;
+    case 'K':
+      Serial.println("dev: OE pin taken from LCD_CAM and held high (panel dark); the health check should restart it");
+      displayInjectFault(1);
+      break;
+    case 'J':
+      Serial.println("dev: FM6126A registers rewritten with output enable OFF; expect dark until the timer or i");
+      displayInjectFault(2);
+      break;
     case 'H':
       Serial.println("dev: hanging the loop task for 40 s (task watchdog should reset at 30 s)");
       Serial.flush();
@@ -311,12 +439,14 @@ static void handleChar(char c) {
       break;
     case 'x': leaveOverride(); break;
     case 'v': otaPrintInfo(); break;
+    case 'i': forcePanelRestart(); break;
+    case 'k': printPanelHealth(); break;
     case '\r': case '\n': case ' ': break;
     default: Serial.printf("unknown command '%c' (h for help)\n", c); break;
   }
 }
 
-// Single keys act immediately (the monitor sends each keystroke); 'm' starts a line that ends at Enter.
+// Single keys act immediately (the monitor sends each keystroke); 'm', 'a', 'u' and 'I' start a line that ends at Enter.
 static void pollSerial() {
   static char line[48];
   static size_t len = 0;
@@ -324,7 +454,7 @@ static void pollSerial() {
   while (Serial.available()) {
     const char c = (char)Serial.read();
     if (!lineMode) {
-      if (c == 'm' || c == 'a' || c == 'u') {
+      if (c == 'm' || c == 'a' || c == 'u' || c == 'I') {
         lineMode = true;
         len = 0;
         line[len++] = c;
@@ -496,6 +626,9 @@ void setup() {
   relayBegin();
   otaBegin();   // rollback gate + nightly update task
   lastOnlineMs = millis();
+  lastPanelRestartMs = millis();
+  lastHealthRestartMs = millis() - PANEL_HEALTH_MIN_GAP_MS;   // a broken panel may be restarted at once
+  printPanelHealth();   // also proves the health check reads "ok" on a good panel
   if (BB_DEMO && !healthSafeMode()) startDemo();
 }
 
@@ -506,11 +639,13 @@ void loop() {
   pollSerial();
   netLoop();
   int otaPct = 0;
-  if (otaUpdating(&otaPct)) {   // download in progress (own task): show the UPDATING screen
+  const bool otaBusy = otaUpdating(&otaPct);
+  if (otaBusy) {   // download in progress (own task): show the UPDATING screen
     screenUpdating(frame, otaPct);
     presentIfChanged();
   } else if (override_ == Override::None) {
     drawNormal();
   }
+  panelSelfHeal(otaBusy || otaUpdating(nullptr));
   delay(player.active() ? 5 : 20);
 }

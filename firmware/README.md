@@ -103,6 +103,10 @@ Single keys act immediately; `m` starts a line that ends with Enter.
 | `v` | version, channel, running partition, OTA state (`PENDING_VERIFY` / `VALID`), rollback gate, install-attempt count, last OTA check |
 | `u` + Enter | check for an update now (ignores the nightly schedule; still skips while a game is `in` or within 3 h of kickoff) |
 | `u!` + Enter | same, but forces the update even during a game / near kickoff / past the 3-strike limit / without a good last poll (still only if the manifest version is newer) |
+| `i` | restart the display now (full teardown + rebuild, then redraw; refused during an OTA download). Prints rebuilt / in place, dark time and time with redraw |
+| `I <n>` + Enter | stress: n display restarts back to back (default 100, max 500); prints free heap / DMA heap / largest DMA block before and after (a leak shows as a drop) and the health check result |
+| `k` | panel health check now: `ok`, or the first thing that is off (LCD_CAM stopped, a pin re-routed, ...) |
+| `K` / `J` | dev builds only: inject a dark panel. `K` takes OE away from LCD_CAM (the health check restarts within ~2 s); `J` turns the FM6126A output off (only the 5-minute timer or `i` fixes it) |
 
 Every poll prints one line, e.g. `poll ok http=200 state=in q=Q3 poll=3s heap=187000`
 (failures print `poll FAIL http=-1 (...) retry=20s`).

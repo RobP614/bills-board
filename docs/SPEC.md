@@ -248,8 +248,16 @@ each channel by 0.35; abbreviations stay full-brightness white), which keeps the
 - **Offline:** the last screen stays; after 2 minutes of WiFi down or failed polls the NO INTERNET screen shows. A live game
   (`in`) with no good poll for more than 3 minutes keeps its screen but shows the down line instead of the clock line (no
   frozen clock).
+- **Panel self-heal:** the panel has gone dark while the controller kept running (cause unproven: FM6126A driver
+  registers, or the LCD_CAM/GDMA output path). Every 5 minutes (`PANEL_REINIT_MS`) the display is fully restarted: the
+  panel object is torn down (frame buffers, DMA descriptors and GDMA channel freed, LCD_CAM clock-gated) and rebuilt
+  (FM6126A init, LCD_CAM + GDMA setup), then the current frame is redrawn; dark for well under 100 ms. It is deferred while a
+  celebration animation plays and never runs during an OTA download/flash write. A register health check every second
+  (LCD_CAM clocked and transmitting, every HUB75 pin still routed to its LCD signal) restarts at once after 2 failures in
+  a row (at most once a minute). If internal DMA memory is low the restart is done in place, without allocating.
+  Serial `i` restarts now, `I <n>` runs n back to back and prints the free heap before/after, `k` runs the health check.
 - **Soak stats:** serial `S` prints min free heap, longest loop gap, poll count / failures, longest poll, reset reason, safe-mode
-  entries and uptime; a compact stats line is also logged every 10 minutes.
+  entries, panel restarts (health-triggered, failed, longest dark gap) and uptime; a compact stats line is also logged every 10 minutes.
 - **Demo mode:** compile flag or serial command to cycle every screen/animation with fixture data.
 
 ## 8. Testing

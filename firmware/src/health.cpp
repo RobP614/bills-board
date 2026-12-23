@@ -6,6 +6,7 @@
 #include <esp_timer.h>
 
 #include "config.h"
+#include "display.h"
 #include "model/crash_guard.h"
 #include "model/soak_stats.h"
 #include "relay.h"
@@ -71,6 +72,11 @@ static SoakStats collect() {
   s.safeEntries = rec.safeEntries;
   s.abnormalResets = rec.abnormalTotal;
   s.safeMode = rec.safe != 0;
+  const PanelRestartStats ps = displayRestartStats();
+  s.panelRestarts = ps.restarts;
+  s.panelHealthRestarts = ps.healthRestarts;
+  s.panelRestartFails = ps.failures;
+  s.panelRestartMaxUs = ps.maxDarkUs;
   return s;
 }
 

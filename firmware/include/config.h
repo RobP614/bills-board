@@ -115,3 +115,18 @@ constexpr uint32_t SAFE_EXIT_S = 30 * 60;
 constexpr uint32_t LIVE_STALE_MS = 3UL * 60 * 1000;
 // Soak test: compact stats line on serial every 10 minutes (serial `S` prints the full summary).
 constexpr uint32_t STATS_LINE_MS = 10UL * 60 * 1000;
+// Panel self-heal (SPEC section 7): the panel has gone dark while the controller kept running. Every PANEL_REINIT_MS
+// the display is fully restarted (panel object torn down and rebuilt: FM6126A init, LCD_CAM + GDMA setup, frame
+// buffers) and the current frame redrawn. Deferred while a celebration animation plays or an OTA download/flash
+// write runs. Dark for well under 100 ms (bench: serial i prints it). 0 = off.
+constexpr uint32_t PANEL_REINIT_MS = 5UL * 60 * 1000;
+// Cheap hardware health check (LCD_CAM running, clock on, HUB75 pins still routed to the LCD signals), every
+// PANEL_HEALTH_CHECK_MS. PANEL_HEALTH_FAILS failed checks in a row = restart now (not deferred for animations: the
+// panel is already dark), at most once per PANEL_HEALTH_MIN_GAP_MS; never during OTA.
+constexpr uint32_t PANEL_HEALTH_CHECK_MS = 1000;
+constexpr int PANEL_HEALTH_FAILS = 2;
+constexpr uint32_t PANEL_HEALTH_MIN_GAP_MS = 60UL * 1000;
+// A rebuild frees and re-allocates ~35 KB of internal DMA RAM. Below these (measured before the teardown) the restart
+// is done in place instead (no allocation: DMA stop/start, FM6126A init, control bits rebuilt).
+constexpr uint32_t PANEL_REBUILD_MIN_FREE = 48UL * 1024;
+constexpr uint32_t PANEL_REBUILD_MIN_BLOCK = 16UL * 1024;

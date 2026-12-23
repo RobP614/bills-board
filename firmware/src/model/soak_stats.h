@@ -15,6 +15,10 @@ struct SoakStats {
   uint32_t safeEntries = 0;
   uint32_t abnormalResets = 0;
   bool safeMode = false;
+  uint32_t panelRestarts = 0;         // display restarts since boot (timer, health check, serial i / I)
+  uint32_t panelHealthRestarts = 0;   // of which triggered by the health check (the panel output was found broken)
+  uint32_t panelRestartFails = 0;     // restarts that left no panel
+  uint32_t panelRestartMaxUs = 0;     // longest dark gap of one restart
 };
 
 // Tracks the longest gap between two loop() iterations.
